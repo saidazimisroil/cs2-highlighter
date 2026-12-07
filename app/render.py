@@ -48,6 +48,9 @@ class RenderSettings:
     framerate: int = 60
     crf: int = 18
     killfeed_all: bool = True  # every kill in the kill feed (HLAE mode); False = only the player's
+    xray: bool = False  # player outlines through walls (HLAE mode)
+    names: bool = False  # player names over their heads (HLAE mode)
+    voice: bool = False  # show who is talking on voice chat (drawn at compile time, any mode)
 
 
 @dataclass

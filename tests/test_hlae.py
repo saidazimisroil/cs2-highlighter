@@ -91,6 +91,19 @@ def test_kill_feed_can_show_only_the_player():
     assert "victimMatch" not in setup
 
 
+def test_xray_and_names_are_off_by_default():
+    lines = build([(5000, 6000)])["setup.cfg"].splitlines()
+    assert "spec_show_xray 0" in lines
+    assert "cl_teamid_overhead_mode 1" in lines  # set even when off: the cs2 profile keeps cvars
+
+
+def test_xray_and_names_can_be_turned_on():
+    lines = build_cfgs(r"C:\demos\match.dem", STEAMID, "x", [(5000, 6000)], OUT,
+                       RenderSettings(xray=True, names=True))["setup.cfg"].splitlines()
+    assert "spec_show_xray 1" in lines
+    assert "cl_teamid_overhead_mode 2" in lines
+
+
 def test_empty_takes_left_at_demo_end_are_ignored(tmp_path):
     # HLAE wrote a header-only take0001 next to the real audio when the demo ended.
     for take, size in (("take0000", 15_000_000), ("take0001", 44)):

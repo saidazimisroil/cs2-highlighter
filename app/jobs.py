@@ -9,11 +9,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .compile import ClipSpec, compile_video
+from .compile import ClipSpec, Talker, compile_video
 from .config import OUTPUT_DIR, RENDERS_DIR
-from .highlights import Highlight, title_for
-from .parser import MatchData
+from .highlights import Highlight, Segment, title_for
+from .parser import MatchData, parse_voice_ticks
 from .render import RenderSettings, render
+from .voice import talk_spans, talkers_in
 
 MAX_LOG = 3000
 
@@ -100,8 +101,10 @@ class JobManager:
         by_highlight: dict[str, list[Path]] = {}
         for seg in sorted(segments, key=lambda r: r.index):
             by_highlight.setdefault(seg.highlight_id, []).append(seg.path)
+        spans = self._voice_spans(job) if s.voice else []
         clips = [ClipSpec(h.label, by_highlight[h.id],
-                          [f"KILLER'S VIEW · {s.pov_name}" if s.pov else "" for s in h.segments])
+                          [f"KILLER'S VIEW · {s.pov_name}" if s.pov else "" for s in h.segments],
+                          [self._talkers(job, h, seg, spans) for seg in h.segments] if spans else [])
                  for h in job.highlights if h.id in by_highlight]
         won, lost = job.match.score_for(job.steamid)
         suffix = "" if job.mode == "best" else f"_{job.mode}"
@@ -115,3 +118,23 @@ class JobManager:
             "player": job.player_name, "map": job.match.map_name, "mode": job.mode,
             "title": title_for(job.mode, job.weapons), "clips": [h.label for h in job.highlights],
         }), encoding="utf-8")
+
+    @staticmethod
+    def _voice_spans(job: Job) -> list[tuple[str, int, int]]:
+        job.add_log("Reading voice chat from the demo…")
+        ticks = parse_voice_ticks(job.demo_path)
+        if not ticks:
+            job.add_log("No voice chat in this demo; the video won't show who's talking.")
+            return []
+        job.add_log(f"{len(ticks)} player(s) talked on voice chat.")
+        return talk_spans(ticks)
+
+    @staticmethod
+    def _talkers(job: Job, h: Highlight, seg: Segment, spans) -> list[Talker]:
+        rounds = job.match.rounds
+        roster = rounds[h.round - 1].roster if 0 < h.round <= len(rounds) else {}
+        out = []
+        for sid, times in talkers_in(spans, seg.start_tick, seg.end_tick):
+            p = job.match.player(sid)
+            out.append(Talker(p.name if p else sid, roster.get(sid, p.team if p else 0), times))
+        return out

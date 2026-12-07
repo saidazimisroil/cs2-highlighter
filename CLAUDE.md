@@ -49,7 +49,12 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   `csdm video`. Note that csdm exits 0 even when CS2 crashed, so its output is also checked for
   "Game error".
 - **compile.py**: FFmpeg normalizes each clip, burns in labels, makes the title card, and
-  crossfades everything into `data/output/<map>_<player>_<job>.mp4`.
+  crossfades everything into `data/output/<map>_<player>_<job>.mp4`. The "who's talking" boxes
+  are drawn here too, not by the game HUD: `parser.parse_voice_ticks` reads the demo's voice
+  packets (demoparser2 `parse_voice`, one per 20 ms of speech), and `voice.py` turns them into
+  per-segment talk times. Voice is only parsed for jobs with that option on.
+- X-ray and names over heads are plain cvars in `setup.cfg` (`spec_show_xray`,
+  `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
 - **jobs.py**: one worker thread with a queue, because only one CS2 instance can run at a time.
   Exceptions become `job.error`, and the traceback goes into the job log shown in the UI.
 - **main.py**: FastAPI plus the static frontend. Demos registered by path or upload are stored in

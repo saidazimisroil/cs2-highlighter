@@ -247,6 +247,9 @@ class JobIn(BaseModel):
     mode: str = "best"  # see highlights.MODES
     weapons: list[str] = []  # misses mode: weapon_fire names of the guns to include (empty = all)
     killfeed_all: bool = True  # every kill in the kill feed, not only the player's
+    xray: bool = False  # player outlines through walls
+    names: bool = False  # player names over their heads
+    voice: bool = False  # show who is talking on voice chat
     width: int = 1280
     height: int = 720
     framerate: int = 60
@@ -270,7 +273,8 @@ async def create_job(body: JobIn):
         demo_path=str(_demo_path(body.demo_id)), match=m, steamid=player.steamid,
         player_name=player.name, highlights=hs, mode=body.mode, weapons=sorted(body.weapons),
         settings=RenderSettings(width=body.width, height=body.height, framerate=body.framerate,
-                                killfeed_all=body.killfeed_all),
+                                killfeed_all=body.killfeed_all, xray=body.xray, names=body.names,
+                                voice=body.voice),
     )
     return job.to_dict()
 

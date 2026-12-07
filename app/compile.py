@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import find_ffmpeg, find_ffprobe, find_font
+from .voice import assign_slots
 
 Log = Callable[[str], None]
 ACCENT = "0xF5A524"
@@ -15,11 +16,23 @@ FADE_S = 0.5
 LABEL_IN, LABEL_OUT = 0.3, 3.3
 
 
+TEAM_COLORS = {2: "0xEAB85C", 3: "0x5D9CEC"}  # T, CT
+MAX_TALKERS = 5  # rows of "who's talking" boxes
+
+
+@dataclass
+class Talker:
+    name: str
+    team: int  # 2 = T, 3 = CT, other = unknown
+    times: list[tuple[float, float]]  # (from_s, to_s) within the segment
+
+
 @dataclass
 class ClipSpec:
     label: str
     segments: list[Path]
     captions: list[str] = field(default_factory=list)  # per segment, shown on top the whole time; "" = none
+    voice: list[list[Talker]] = field(default_factory=list)  # per segment: who talks when
 
 
 class CompileError(RuntimeError):
@@ -77,6 +90,27 @@ def _fade_alpha(t_in: float, t_out: float, f: float = 0.3) -> str:
             f"if(lt(t,{t_out - f}),1,if(lt(t,{t_out}),({t_out}-t)/{f},0))))'")
 
 
+def _talker_boxes(talkers: list[Talker], work: Path, name: str, font: str, w: int, h: int) -> str:
+    """drawtext/drawbox filters (each starting with ",") that show each talker's name in a row on the
+    left while they speak (rows from voice.assign_slots)."""
+    size, pad = h // 32, h // 90
+    bar = max(3, h // 160)
+    x, top, step = w // 60 + bar + pad, int(h * 0.36), size + 2 * pad + h // 90
+    # one enable expression per (talker, row), covering every stretch they spend in that row
+    shown: dict[tuple[int, int], list[str]] = {}
+    for i, row, a, b in assign_slots([t.times for t in talkers], MAX_TALKERS):
+        shown.setdefault((i, row), []).append(f"between(t,{a:.3f},{b:.3f})")
+    names = {i: _text(work, f"{name}-v{i}", talkers[i].name) for i, _ in shown}
+    out = ""
+    for (i, row), parts in shown.items():
+        on, y = "+".join(parts), top + row * step
+        out += (f",drawtext=fontfile={font}:textfile={names[i]}:expansion=none:fontcolor=white:fontsize={size}:"
+                f"x={x + pad}:y={y}:box=1:boxcolor=black@0.55:boxborderw={pad}:enable='{on}'"
+                f",drawbox=x={x - bar}:y={y - pad}:w={bar}:h={size + 2 * pad}:"
+                f"color={TEAM_COLORS.get(talkers[i].team, 'white')}:t=fill:enable='{on}'")
+    return out
+
+
 def make_title(out: Path, work: Path, title: str, subtitle: str, w: int, h: int, fps: int, log: Log,
                kind: str = "HIGHLIGHTS") -> None:
     font = _ff_path(find_font())
@@ -117,6 +151,8 @@ def make_clip(clip: ClipSpec, out: Path, work: Path, name: str, w: int, h: int, 
             draw = (f",drawtext=fontfile={font}:textfile={_text(work, f'{name}-cap{k}', caption)}:expansion=none:"
                     f"fontcolor=white:fontsize={h // 30}:x=(w-tw)/2:y={h // 14}:box=1:boxcolor=black@0.55:"
                     f"boxborderw={h // 80}")
+        if k < len(clip.voice):
+            draw += _talker_boxes(clip.voice[k], work, f"{name}-s{k}", font, w, h)
         chains.append(f"[{v_in}]{_norm_v(w, h, fps)}{draw}[v{n}]")
         chains.append(f"[{a_in}]{NORM_A}[a{n}]")
         pairs.append(f"[v{n}][a{n}]")

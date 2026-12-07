@@ -189,6 +189,23 @@ def demo_summary(path: str | Path) -> dict:
             "source": source_of(header.get("server_name")), "patch": int(version) if version.isdigit() else None}
 
 
+def parse_voice_ticks(path: str | Path) -> dict[str, list[int]]:
+    """steamid -> sorted ticks of that player's voice packets (one Opus packet per 20 ms of speech).
+    {} when the demo has no voice data or it can't be read."""
+    try:
+        packets = DemoParser(str(path)).parse_voice()
+    except Exception:
+        return {}
+    out: dict[str, list[int]] = {}
+    for p in packets:
+        sid = _sid(p.get("steamid"))
+        if sid:
+            out.setdefault(sid, []).append(int(p["tick"]))
+    for ticks in out.values():
+        ticks.sort()
+    return out
+
+
 def parse_demo(path: str | Path) -> MatchData:
     parser = DemoParser(str(path))
     header = parser.parse_header()

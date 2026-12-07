@@ -44,6 +44,12 @@ def killfeed_filters(steamid: str, show_all: bool) -> list[str]:
             f"mirv_deathmsg filter add victimMatch=x{steamid} victimIsLocal=1"]
 
 
+def overhead_names(on: bool) -> list[str]:
+    """Player names over heads (2 = team pip + name). Off is set explicitly (1 = pip only) because
+    the cs2-profile keeps archived cvars between runs, so a name setting would otherwise stick."""
+    return [f"cl_teamid_overhead_mode {2 if on else 1}"]
+
+
 def plan_passes(segs: list[tuple]) -> list[list[tuple]]:
     """Splits segments (tuples starting with start_tick, end_tick) into passes that each play the demo
     forward only. Seeking back is very slow, so a segment that replays a moment already recorded (e.g.
@@ -77,7 +83,8 @@ def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
         "cl_hud_telemetry_serverrecvmargin_graph_show 0",
         "cl_trueview_show_status 0",
         "r_show_build_info 0",
-        "spec_show_xray 0",
+        f"spec_show_xray {int(settings.xray)}",
+        *overhead_names(settings.names),
         "mirv_deathmsg lifetime 5",
         "mirv_deathmsg filter clear",
         *killfeed_filters(steamid, settings.killfeed_all),

@@ -42,6 +42,9 @@ opens http://127.0.0.1:8765.
      one). A burst — a spray, a double tap — counts as one miss when none of its bullets hit, and
      misses a few seconds apart share a clip.
 4. Untick/tick clips, set the options in **Settings** (kept between visits), then **Render video**.
+   Besides timing, kill feed and quality, Settings can turn on **X-ray** (every player's outline
+   through walls), **Names over heads**, and **Who's talking**, which shows the name of each
+   player on voice chat at the left of the screen while you hear them.
 5. **Videos** (sidebar) shows the render's progress and log, and every finished video in
    `data\output\`, with a player and a download link.
 

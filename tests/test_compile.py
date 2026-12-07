@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from app.compile import join
+from app.compile import ClipSpec, Talker, join, make_clip, probe
 from app.config import find_ffmpeg, find_ffprobe
 
 pytestmark = pytest.mark.skipif(not (find_ffmpeg() and find_ffprobe()), reason="needs FFmpeg")
@@ -22,3 +22,12 @@ def test_joined_video_plays_in_browsers(tmp_path):
     pix_fmt = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "v", "-show_entries",
                               "stream=pix_fmt", "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout
     assert pix_fmt.strip() == "yuv420p"
+
+
+def test_clip_with_talkers_renders(tmp_path):
+    # names with characters that FFmpeg filters treat specially still go through (textfile)
+    talkers = [Talker("Kil'ler: 1", 2, [(0.1, 0.6), (1.0, 1.4)]), Talker("ct guy", 3, [(0.3, 1.2)])]
+    spec = ClipSpec("Round 1 · 3 kills", [clip(tmp_path / "a.mp4")], [""], [talkers])
+    out = tmp_path / "out.mp4"
+    make_clip(spec, out, tmp_path, "label01", 320, 180, 30, lambda _: None)
+    assert probe(out)[0] > 1

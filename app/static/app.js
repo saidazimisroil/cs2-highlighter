@@ -230,7 +230,9 @@ const MODES = [
   { id: "deaths", label: "Deaths", empty: "This player didn't die in the match." },
 ];
 const SNIPERS = ["weapon_awp", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1"];
-const SETTINGS = { pre: "4", post: "2", mvp: "10", killfeed: "all", quality: "1280x720x60" };
+const SETTINGS = {
+  pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", quality: "1280x720x60",
+};
 const setting = (k) => store.get("set." + k, SETTINGS[k]);
 
 async function showDemo(id, steamid, mode, token) {
@@ -298,6 +300,12 @@ function renderDemoPage() {
             <label title="Which kills appear in the kill feed (top right)">Kill feed
               <select data-set="killfeed">
                 <option value="all">All kills</option><option value="player">Only the player's</option></select></label>
+            <label title="Show every player's outline through walls">X-ray
+              <select data-set="xray"><option value="off">Off</option><option value="on">On</option></select></label>
+            <label title="Show player names over their heads">Names over heads
+              <select data-set="names"><option value="off">Off</option><option value="on">On</option></select></label>
+            <label title="Show the name of whoever is talking on voice chat, while you hear them">Who's talking
+              <select data-set="voice"><option value="off">Off</option><option value="on">On</option></select></label>
             <label>Quality
               <select data-set="quality">
                 <option value="1280x720x60">720p · 60 fps (faster)</option>
@@ -478,6 +486,7 @@ async function render() {
     demo_id: state.demo.id, steamid: state.steamid, mode: state.mode,
     weapons: state.mode === "misses" ? [...state.weapons] : [],
     killfeed_all: setting("killfeed") === "all",
+    xray: setting("xray") === "on", names: setting("names") === "on", voice: setting("voice") === "on",
     highlight_ids: state.highlights.filter((h) => h.selected).map((h) => h.id),
     pre_s: +setting("pre"), post_s: +setting("post"), mvp_s: +setting("mvp"),
     until_death: idsWith("until_death"), until_round_end: idsWith("until_round_end"),
