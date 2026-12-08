@@ -183,6 +183,12 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 .hl .opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .hl .opts label.off { opacity: .45; cursor: not-allowed; }
 .hl .opts input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.hookbtn {
+  font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 10px; cursor: pointer;
+  background: transparent; color: var(--muted); border: 1px solid var(--line);
+}
+.hookbtn:hover { color: var(--text, #fff); border-color: var(--accent); }
+.hookbtn.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
 .bar { width: 80px; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--accent); }
 .dur { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; width: 44px; text-align: right; }

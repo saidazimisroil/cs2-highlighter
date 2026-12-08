@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_version, find_csdm, find_ffmpeg, find_ffprobe,
                      find_font, find_hlae)
-from .highlights import MODES, Highlight, Options, detect_highlights, miss_weapons
+from .highlights import MODES, Highlight, Options, detect_highlights, miss_weapons, pick_hook
 from .jobs import JobManager
 from .parser import MatchData, demo_summary, parse_demo
 from .render import RenderSettings, demo_warning
@@ -120,7 +120,7 @@ def _highlight_dict(h: Highlight) -> dict:
         "duration_s": round(h.duration_s, 1), "selected": h.selected,
         "segments": [[s.start_tick, s.end_tick] for s in h.segments],
         "died": h.death_tick is not None, "until_death": h.until_death, "until_round_end": h.until_round_end,
-        "misses": h.misses,
+        "misses": h.misses, "moment_tick": h.moment_tick,
     }
 
 
@@ -250,6 +250,8 @@ class JobIn(BaseModel):
     xray: bool = False  # player outlines through walls
     names: bool = False  # player names over their heads
     voice: bool = False  # show who is talking on voice chat
+    hook: bool = True  # open with the best moment in slow motion
+    hook_id: str = ""  # which clip's moment the hook uses; "" = the best one
     width: int = 1280
     height: int = 720
     framerate: int = 60
@@ -269,7 +271,11 @@ async def create_job(body: JobIn):
           if h.id in wanted]
     if not hs:
         raise HTTPException(400, "Pick at least one highlight")
+    for h in hs:
+        h.selected = True  # every clip sent is in the video, whatever the automatic picks were
+    hook = pick_hook(hs, body.hook_id) if body.hook else None
     job = jobs.submit(
+        hook_id=hook.id if hook else "",
         demo_path=str(_demo_path(body.demo_id)), match=m, steamid=player.steamid,
         player_name=player.name, highlights=hs, mode=body.mode, weapons=sorted(body.weapons),
         settings=RenderSettings(width=body.width, height=body.height, framerate=body.framerate,

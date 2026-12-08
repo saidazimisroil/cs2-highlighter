@@ -1,6 +1,9 @@
+import pytest
+
 from app.config import TICKRATE as S
-from app.highlights import (BURST_GAP_S, MISS_GROUP_S, Options, detect_highlights, find_clutch, miss_weapons,
-                            score_round, title_for)
+from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL_S, MISS_GROUP_S, Highlight,
+                            Options, Segment, detect_highlights, find_clutch, hook_window, miss_weapons,
+                            pick_hook, score_round, title_for)
 from app.parser import CT, T, Death, MatchData, Player, Round, Shot
 
 ME = "me"
@@ -354,3 +357,46 @@ def test_kd_counts_enemy_kills_and_every_death():
     assert m.kd_for(ME) == (2, 2)
     assert m.kd_for("e3") == (1, 0)
     assert m.kd_for("e1") == (0, 1)
+
+
+# ---- opening hook -------------------------------------------------------------------------------
+
+def test_hook_moment_is_the_flashiest_kill():
+    deaths = [kill(2000, "e1", headshot=True), kill(2100, "e2", noscope=True), kill(2200, "e3", headshot=True)]
+    assert score_round(deaths, make_round(), ME, Options()).moment_tick == 2100
+
+
+def test_hook_moment_tie_goes_to_the_later_kill():
+    # plain 3K: the last kill (the one that finishes it) opens the video
+    deaths = [kill(2000, "e1"), kill(2100, "e2"), kill(2200, "e3")]
+    assert score_round(deaths, make_round(), ME, Options()).moment_tick == 2200
+
+
+def test_hook_moment_in_other_modes():
+    match = two_rounds([kill(10600, "e2", weapon="knife"), kill(11000, ME, attacker="e1")],
+                       shots=[shot(10300), shot(10300 + S)])
+    assert detect_highlights(match, ME, Options(), mode="knife")[0].moment_tick == 10600
+    assert detect_highlights(match, ME, Options(), mode="deaths")[0].moment_tick == 11000
+    assert detect_highlights(match, ME, Options(), mode="misses")[0].moment_tick == 10300
+
+
+def _hl(hid, score, selected=True, moment=5000):
+    return Highlight(hid, 1, [], score, hid, [], None, [Segment(4000, 6000)], selected, moment_tick=moment)
+
+
+def test_pick_hook_takes_the_best_picked_clip_unless_another_is_chosen():
+    hs = [_hl("r1", 3), _hl("r2", 9, selected=False), _hl("r3", 5), _hl("r4", 5)]
+    assert pick_hook(hs).id == "r3"  # r2 isn't in the video; r3 and r4 tie, the earlier wins
+    assert pick_hook(hs, "r1").id == "r1"
+    assert pick_hook(hs, "r2").id == "r3"  # a clip that isn't in the video can't be the hook
+    assert pick_hook([_hl("r1", 3, moment=None)]) is None
+
+
+def test_hook_window():
+    seg = Segment(1000, 1000 + 10 * S)
+    assert hook_window(seg, 1000 + 4 * S) == pytest.approx((4 - HOOK_PRE_S, 4 - HOOK_SLOW_LEAD_S, 4 + HOOK_TAIL_S))
+    # the clip starts only 1 s before the kill: the hook starts with it
+    assert hook_window(seg, 1000 + S)[0] == 0
+    # the clip ends 0.25 s after the kill: so does the hook
+    assert hook_window(seg, 1000 + 10 * S - S // 4)[2] == 10
+    assert hook_window(seg, 900) is None  # not in this recording

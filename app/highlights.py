@@ -22,6 +22,11 @@ MVP_MAX_GAP_S = 15  # keep the round-end music only if the round ended this soon
 MISS_GROUP_S = 5  # missed shots this close together (same round) share one clip
 BURST_GAP_S = 0.4  # shots from one gun this close together are one burst (a spray, a double tap)
 
+# Opening hook: the best moment, cut from its clip's recording and slowed down (compile.make_hook)
+HOOK_PRE_S = 1.5  # the hook starts this long before the moment, at normal speed
+HOOK_SLOW_LEAD_S = 0.35  # slow motion starts this long before the moment (the flick and the shot)
+HOOK_TAIL_S = 0.5  # and the hook ends this long after it, still slowed down
+
 # Recording modes: "best" scores every round with a kill; the others collect one kind of moment.
 MODES = {"best": "HIGHLIGHTS", "knife": "KNIFE KILLS", "misses": "MISSED SHOTS",  # mode -> title card text
          "deaths": "DEATHS"}
@@ -78,6 +83,7 @@ class Highlight:
     until_death: bool = False  # clip runs on until the player's death
     until_round_end: bool = False  # clip runs on until the round ends
     misses: int = 0  # missed bursts in the clip (misses mode)
+    moment_tick: int | None = None  # the clip's key moment, slowed down in the opening hook
 
     @property
     def duration_s(self) -> float:
@@ -95,6 +101,39 @@ class Options:
 
 def is_melee(weapon: str) -> bool:
     return weapon.startswith("knife") or weapon == "bayonet" or weapon == "taser"
+
+
+def kill_points(k: Death) -> float:
+    """How flashy one kill is (noscope, wallbang, knife, …), for picking the hook's kill."""
+    return sum(pts for flag, pts in POINTS_SPECIAL.items() if getattr(k, flag)) + \
+        (POINTS_MELEE if is_melee(k.weapon) else 0.0)
+
+
+def best_kill_tick(kills: list[Death]) -> int | None:
+    """The flashiest kill; on a tie the later one (e.g. the kill that finishes an ace or a clutch)."""
+    return max(kills, key=lambda k: (kill_points(k), k.tick)).tick if kills else None
+
+
+def pick_hook(highlights: list[Highlight], override_id: str = "") -> Highlight | None:
+    """The clip whose moment opens the video: override_id if it's a selected clip with a moment,
+    otherwise the selected clip with the best score (the earliest on a tie)."""
+    usable = [h for h in highlights if h.selected and h.moment_tick is not None]
+    chosen = next((h for h in usable if h.id == override_id), None)
+    return chosen or max(usable, key=lambda h: h.score, default=None)
+
+
+def hook_window(seg: Segment, moment_tick: int) -> tuple[float, float, float] | None:
+    """(start_s, slow_s, end_s) of the hook, in seconds from the start of seg's recording: normal speed
+    from HOOK_PRE_S before the moment, slow motion from HOOK_SLOW_LEAD_S before it to HOOK_TAIL_S
+    after it. Clamped to the recording; None if the moment isn't in it."""
+    if not seg.start_tick <= moment_tick < seg.end_tick:
+        return None
+    m = (moment_tick - seg.start_tick) / TICKRATE
+    length = (seg.end_tick - seg.start_tick) / TICKRATE
+    start = max(0.0, m - HOOK_PRE_S)
+    slow = max(start, m - HOOK_SLOW_LEAD_S)
+    end = min(length, m + HOOK_TAIL_S)
+    return (round(start, 3), round(slow, 3), round(end, 3)) if end - slow >= 0.2 else None
 
 
 def player_kills(deaths: list[Death], rnd: Round, steamid: str) -> list[Death]:
@@ -219,6 +258,7 @@ def score_round(deaths: list[Death], rnd: Round, steamid: str, opts: Options,
         death_tick=death_tick,
         until_death=until_death,
         until_round_end=until_round_end,
+        moment_tick=best_kill_tick(kills),
     )
 
 
@@ -242,6 +282,7 @@ def detect_knife(match: MatchData, steamid: str, opts: Options, until_death=froz
             label=f"ROUND {rnd.number} · {_count(len(kills), 'KNIFE KILL', 'KNIFE KILLS')}",
             tags=["KNIFE"], clutch=None, segments=[_segment([k.tick for k in kills], rnd, None, opts, anchor)],
             selected=True, death_tick=death_tick, until_death=ud, until_round_end=hid in until_round_end,
+            moment_tick=best_kill_tick(kills),
         ))
     return out
 
@@ -302,7 +343,7 @@ def detect_misses(match: MatchData, steamid: str, opts: Options, until_death=fro
             tags=["MISS"], clutch=None,
             segments=[_segment([s.tick for b in g for s in b], rnd, None, opts, anchor)],
             selected=True, death_tick=death_tick, until_death=ud, until_round_end=hid in until_round_end,
-            misses=len(g),
+            misses=len(g), moment_tick=g[0][0].tick,
         ))
     return out
 
@@ -338,6 +379,7 @@ def detect_deaths(match: MatchData, steamid: str, opts: Options) -> list[Highlig
         out.append(Highlight(
             id=f"d{d.tick}", round=rnd.number, kills=[], score=1.0, label=_death_label(d, rnd, steamid),
             tags=["DEATH"], clutch=None, segments=segments, selected=True, death_tick=d.tick,
+            moment_tick=d.tick,
         ))
     return out
 

@@ -45,6 +45,11 @@ opens http://127.0.0.1:8765.
    Besides timing, kill feed and quality, Settings can turn on **X-ray** (every player's outline
    through walls), **Names over heads**, and **Who's talking**, which shows the name of each
    player on voice chat at the left of the screen while you hear them.
+   The video opens with a **hook**: the best kill of the picked clips, from 1.5 s before it, slowing
+   down just before the shot (with a deep, slowed sound) and ending just after it. Then comes a short
+   title card and the clips. Click **⚡ Hook** on another ticked clip to open with that one instead,
+   or set **Opening hook** to Off in Settings. The hook is cut from footage that's recorded anyway,
+   so it doesn't make CS2 record for longer.
 5. **Videos** (sidebar) shows the render's progress and log, and every finished video in
    `data\output\`, with a player and a download link.
 

@@ -53,6 +53,12 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   are drawn here too, not by the game HUD: `parser.parse_voice_ticks` reads the demo's voice
   packets (demoparser2 `parse_voice`, one per 20 ms of speech), and `voice.py` turns them into
   per-segment talk times. Voice is only parsed for jobs with that option on.
+- **Opening hook**: each `Highlight` has a `moment_tick` (best kill by `kill_points`, ties to the
+  later kill; first missed shot; the death). `pick_hook` chooses the clip (the UI's ⚡ override or
+  the top score), `hook_window` turns the moment into times inside that clip's segment-0 recording,
+  and `compile.make_hook` cuts it from the already-recorded clip: normal speed, then `HOOK_SPEED`
+  slow motion (`minterpolate`, audio pitched down with `asetrate`) and a white flash on the kill.
+  No extra CS2 pass. A failed hook is logged and the video goes on without it.
 - X-ray and names over heads are plain cvars in `setup.cfg` (`spec_show_xray`,
   `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
 - **jobs.py**: one worker thread with a queue, because only one CS2 instance can run at a time.

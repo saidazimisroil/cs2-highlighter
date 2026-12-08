@@ -231,8 +231,11 @@ const MODES = [
 ];
 const SNIPERS = ["weapon_awp", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1"];
 const SETTINGS = {
-  pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", quality: "1280x720x60",
+  pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", hook: "on",
+  quality: "1280x720x60",
 };
+const HOOK_S = 3.3; // about how long the opening hook plays (1.15 s normal + 0.85 s at 0.4x)
+const TITLE_S = 1.5;
 const setting = (k) => store.get("set." + k, SETTINGS[k]);
 
 async function showDemo(id, steamid, mode, token) {
@@ -306,6 +309,8 @@ function renderDemoPage() {
               <select data-set="names"><option value="off">Off</option><option value="on">On</option></select></label>
             <label title="Show the name of whoever is talking on voice chat, while you hear them">Who's talking
               <select data-set="voice"><option value="off">Off</option><option value="on">On</option></select></label>
+            <label title="Open the video with the best kill in slow motion. Pick another clip with its ⚡ Hook button">Opening hook
+              <select data-set="hook"><option value="on">On</option><option value="off">Off</option></select></label>
             <label>Quality
               <select data-set="quality">
                 <option value="1280x720x60">720p · 60 fps (faster)</option>
@@ -416,6 +421,7 @@ async function loadHighlights({ quiet = false } = {}) {
   const same = state.highlightsFor === key;
   const keep = new Set(state.highlights.filter((h) => h.selected).map((h) => h.id));
   const known = new Set(state.highlights.map((h) => h.id));
+  if (!same) state.hookId = null; // a hook picked for another player or mode doesn't carry over
   const q = highlightQuery(state.mode, {
     until_death: same ? idsWith("until_death").join(",") : "",
     until_round_end: same ? idsWith("until_round_end").join(",") : "",
@@ -458,12 +464,13 @@ function renderHighlights() {
         <input type="checkbox" data-id="${h.id}" ${h.selected ? "checked" : ""} aria-label="Include ${esc(h.label)}">
         <div><div class="label">${esc(h.label)}</div>
           <div class="meta">${metaText(h)}</div>
-          ${state.mode === "deaths" ? "" : `<div class="opts">
+          <div class="opts">${state.mode === "deaths" ? "" : `
             <label title="${h.died ? "Keep recording until the player dies this round" : "Survived this round"}" class="${h.died ? "" : "off"}">
               <input type="checkbox" data-id="${h.id}" data-opt="until_death" ${h.until_death ? "checked" : ""} ${h.died ? "" : "disabled"}> until death</label>
             <label title="Keep recording until the round ends">
-              <input type="checkbox" data-id="${h.id}" data-opt="until_round_end" ${h.until_round_end ? "checked" : ""}> until round end</label>
-          </div>`}</div>
+              <input type="checkbox" data-id="${h.id}" data-opt="until_round_end" ${h.until_round_end ? "checked" : ""}> until round end</label>`}
+            <button type="button" class="hookbtn" data-hook="${h.id}" hidden>⚡ Hook</button>
+          </div></div>
         <div class="bar" title="score ${h.score}"><i style="width:${Math.round((h.score / max) * 100)}%"></i></div>
         <span class="dur">${h.duration_s.toFixed(0)}s</span>
       </li>`)
@@ -471,12 +478,33 @@ function renderHighlights() {
   updateSummary();
 }
 
+// The clip whose moment opens the video in slow motion: the one picked with ⚡ while it's still ticked,
+// otherwise the best-scoring ticked clip (the earliest on a tie), as the server's pick_hook does.
+function hookClip() {
+  if (setting("hook") !== "on") return null;
+  const usable = state.highlights.filter((h) => h.selected && h.moment_tick != null);
+  return usable.find((h) => h.id === state.hookId) ||
+    usable.reduce((best, h) => (!best || h.score > best.score ? h : best), null);
+}
+
+function renderHookButtons() {
+  const hook = hookClip();
+  $$("[data-hook]").forEach((b) => {
+    const h = state.highlights.find((x) => x.id === b.dataset.hook);
+    b.hidden = !hook || !h?.selected || h.moment_tick == null;
+    const on = hook?.id === b.dataset.hook;
+    b.classList.toggle("on", on);
+    b.title = on ? "The video opens with this clip's best moment in slow motion"
+      : "Open the video with this clip's best moment in slow motion";
+  });
+}
+
 function updateSummary() {
+  renderHookButtons();
   const sel = state.highlights.filter((h) => h.selected);
-  const secs = sel.reduce((s, h) => s + h.duration_s, 0);
+  const secs = sel.reduce((s, h) => s + h.duration_s, 0) + TITLE_S + (hookClip() ? HOOK_S : 0);
   $("#summary").textContent = sel.length
-    ? `${plural(sel.length, "clip")} · about ${Math.round(secs + 3)} s of video (plus title)`
-    : "Tick the clips you want";
+    ? `${plural(sel.length, "clip")} · about ${Math.round(secs)} s of video` : "Tick the clips you want";
   $("#render").disabled = !sel.length;
 }
 
@@ -490,6 +518,7 @@ async function render() {
     highlight_ids: state.highlights.filter((h) => h.selected).map((h) => h.id),
     pre_s: +setting("pre"), post_s: +setting("post"), mvp_s: +setting("mvp"),
     until_death: idsWith("until_death"), until_round_end: idsWith("until_round_end"),
+    hook: setting("hook") === "on", hook_id: hookClip()?.id || "",
     width, height, framerate,
   };
   $("#render").disabled = true;
@@ -639,6 +668,10 @@ view.addEventListener("click", (e) => {
     const on = !!t.closest("#sel-all");
     state.highlights.forEach((h) => (h.selected = on));
     renderHighlights();
+  } else if (t.closest("[data-hook]")) {
+    const id = t.closest("[data-hook]").dataset.hook;
+    state.hookId = hookClip()?.id === id ? null : id; // clicking the current hook goes back to the automatic pick
+    updateSummary();
   } else if (t.closest("#render")) {
     render();
   } else if (t.closest("[data-play]")) {
@@ -655,6 +688,7 @@ view.addEventListener("change", (e) => {
   if (t.dataset.set) {
     store.set("set." + t.dataset.set, t.value);
     if (["pre", "post", "mvp"].includes(t.dataset.set)) loadHighlights({ quiet: true });
+    if (t.dataset.set === "hook") updateSummary();
     return;
   }
   const h = state.highlights.find((x) => x.id === t.dataset.id);

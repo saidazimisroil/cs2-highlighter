@@ -9,9 +9,9 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .compile import ClipSpec, Talker, compile_video
-from .config import OUTPUT_DIR, RENDERS_DIR
-from .highlights import Highlight, Segment, title_for
+from .compile import ClipSpec, HookSpec, Talker, compile_video
+from .config import OUTPUT_DIR, RENDERS_DIR, TICKRATE
+from .highlights import Highlight, Segment, hook_window, title_for
 from .parser import MatchData, parse_voice_ticks
 from .render import RenderSettings, render
 from .voice import talk_spans, talkers_in
@@ -30,6 +30,7 @@ class Job:
     settings: RenderSettings
     mode: str = "best"  # highlights.MODES
     weapons: list[str] = field(default_factory=list)  # misses mode: the guns picked (empty = all)
+    hook_id: str = ""  # the highlight whose moment opens the video in slow motion; "" = no hook
     status: str = "queued"  # queued | recording | compiling | done | error
     log: list[str] = field(default_factory=list)
     output: str | None = None
@@ -111,13 +112,27 @@ class JobManager:
         out = OUTPUT_DIR / f"{job.match.map_name}_{_safe(job.player_name)}{suffix}_{job.id}.mp4"
         compile_video(job.player_name, f"{job.match.map_name} · {won}–{lost}", clips, out,
                       work / "compile", s.width, s.height, s.framerate, s.crf, job.add_log,
-                      kind=title_for(job.mode, job.weapons))
+                      kind=title_for(job.mode, job.weapons), hook=self._hook(job, by_highlight))
         job.output = str(out)
         # what the Videos page shows for this file, also after a restart (when this Job is gone)
         out.with_suffix(".json").write_text(json.dumps({
             "player": job.player_name, "map": job.match.map_name, "mode": job.mode,
             "title": title_for(job.mode, job.weapons), "clips": [h.label for h in job.highlights],
         }), encoding="utf-8")
+
+    @staticmethod
+    def _hook(job: Job, by_highlight: dict[str, list[Path]]) -> HookSpec | None:
+        """The hook comes from the recording of its highlight's first segment (the player's own view)."""
+        h = next((x for x in job.highlights if x.id == job.hook_id), None)
+        if h is None or h.moment_tick is None or not by_highlight.get(h.id):
+            return None
+        seg = h.segments[0]
+        window = hook_window(seg, h.moment_tick)
+        if window is None:
+            job.add_log(f"No hook: the moment isn't inside the recording of {h.label}.")
+            return None
+        job.add_log(f"Hook: {h.label}")
+        return HookSpec(by_highlight[h.id][0], *window, (h.moment_tick - seg.start_tick) / TICKRATE)
 
     @staticmethod
     def _voice_spans(job: Job) -> list[tuple[str, int, int]]:

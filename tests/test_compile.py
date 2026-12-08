@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from app.compile import ClipSpec, Talker, join, make_clip, probe
+from app.compile import HOOK_SPEED, TITLE_S, ClipSpec, HookSpec, Talker, join, make_clip, make_hook, make_title, probe
 from app.config import find_ffmpeg, find_ffprobe
 
 pytestmark = pytest.mark.skipif(not (find_ffmpeg() and find_ffprobe()), reason="needs FFmpeg")
@@ -31,3 +31,25 @@ def test_clip_with_talkers_renders(tmp_path):
     out = tmp_path / "out.mp4"
     make_clip(spec, out, tmp_path, "label01", 320, 180, 30, lambda _: None)
     assert probe(out)[0] > 1
+
+
+def test_hook_plays_normal_then_slow_with_sound(tmp_path):
+    src = clip(tmp_path / "a.mp4", seconds=3)
+    out = tmp_path / "hook.mp4"
+    make_hook(HookSpec(src, 0.5, 1.2, 1.6, 1.4), out, 320, 180, 30, lambda _: None)
+    duration, has_audio = probe(out)
+    assert abs(duration - (0.7 + 0.4 / HOOK_SPEED)) < 0.15 and has_audio
+
+
+def test_hook_that_starts_in_slow_motion(tmp_path):
+    # the clip starts right at the slow part (a short "before the moment" setting)
+    src = clip(tmp_path / "a.mp4", seconds=2)
+    out = tmp_path / "hook.mp4"
+    make_hook(HookSpec(src, 0, 0, 0.5, 0.3), out, 320, 180, 30, lambda _: None)
+    assert abs(probe(out)[0] - 0.5 / HOOK_SPEED) < 0.15
+
+
+def test_title_card_is_short(tmp_path):
+    out = tmp_path / "title.mp4"
+    make_title(out, tmp_path, "player", "de_test · 13–7", 320, 180, 30, lambda _: None)
+    assert abs(probe(out)[0] - TITLE_S) < 0.1
