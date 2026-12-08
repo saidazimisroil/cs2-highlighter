@@ -502,7 +502,9 @@ function renderHookButtons() {
 function updateSummary() {
   renderHookButtons();
   const sel = state.highlights.filter((h) => h.selected);
-  const secs = sel.reduce((s, h) => s + h.duration_s, 0) + TITLE_S + (hookClip() ? HOOK_S : 0);
+  const all = state.highlights.length > 0 && sel.length === state.highlights.length;
+  $("#sel-all").textContent = all ? "Deselect all" : "Select all";
+  const secs =sel.reduce((s, h) => s + h.duration_s, 0) + TITLE_S + (hookClip() ? HOOK_S : 0);
   $("#summary").textContent = sel.length
     ? `${plural(sel.length, "clip")} · about ${Math.round(secs)} s of video` : "Tick the clips you want";
   $("#render").disabled = !sel.length;
@@ -665,7 +667,8 @@ view.addEventListener("click", (e) => {
     renderWeapons();
     loadHighlights({ quiet: true });
   } else if (t.closest("#sel-all, #sel-none")) {
-    const on = !!t.closest("#sel-all");
+    // "Select all" unticks everything when everything is already ticked.
+    const on = t.closest("#sel-all") ? !state.highlights.every((h) => h.selected) : false;
     state.highlights.forEach((h) => (h.selected = on));
     renderHighlights();
   } else if (t.closest("[data-hook]")) {
