@@ -1,8 +1,9 @@
 import pytest
 
 from app.config import TICKRATE as S
-from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL_S, MISS_GROUP_S, Highlight,
-                            Options, Segment, detect_highlights, find_clutch, hook_window, miss_weapons,
+from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL_S, MISS_GROUP_S, VICTIM_CUT_S,
+                            VICTIM_MIN_S, VICTIM_POST_S, VICTIM_PRE_S, Highlight, Options, Segment,
+                            add_victim_views, detect_highlights, find_clutch, hook_window, miss_weapons,
                             pick_hook, score_round, title_for)
 from app.parser import CT, T, Death, MatchData, Player, Round, Shot
 
@@ -400,3 +401,53 @@ def test_hook_window():
     # the clip ends 0.25 s after the kill: so does the hook
     assert hook_window(seg, 1000 + 10 * S - S // 4)[2] == 10
     assert hook_window(seg, 900) is None  # not in this recording
+
+
+def _views(h):
+    """[(pov, start, end)] of the clip's pieces in play order."""
+    return [(h.segments[p.segment].pov, p.start_tick, p.end_tick) for p in h.pieces]
+
+
+def test_victim_view_follows_each_kill():
+    rnd = make_round()
+    h = add_victim_views(score_round([kill(2000, "e1"), kill(2000 + 10 * S, "e2")], rnd, ME, Options()))
+    own = h.segments[0]
+    cut1, cut2 = 2000 + int(VICTIM_CUT_S * S), 2000 + 10 * S + int(VICTIM_CUT_S * S)
+    assert _views(h) == [
+        ("", own.start_tick, cut1),
+        ("e1", 2000 - int(VICTIM_PRE_S * S), 2000 + int(VICTIM_POST_S * S)),
+        ("", cut1, cut2),
+        ("e2", 2000 + 10 * S - int(VICTIM_PRE_S * S), 2000 + 10 * S + int(VICTIM_POST_S * S)),
+        ("", cut2, own.end_tick),
+    ]
+    assert [s.view for s in h.segments] == ["", "victim", "victim"]
+    assert h.segments[1].pov_name == "e1"
+    # the player's view is still recorded whole, so the hook can use it
+    assert len([s for s in h.segments if not s.pov]) == 1
+
+
+def test_quick_kills_show_both_victims_after_the_second_kill():
+    rnd = make_round()
+    k1, k2 = 2000, 2000 + S // 2  # two kills half a second apart
+    h = add_victim_views(score_round([kill(k1, "e1"), kill(k2, "e2")], rnd, ME, Options()))
+    views = _views(h)
+    assert [v[0] for v in views] == ["", "e1", "e2", ""]
+    (_, s1, e1), (_, s2, e2) = views[1], views[2]
+    assert s1 < k1 < e1 and e1 <= s2 < k2 < e2  # each death on screen, no overlap
+    assert e2 - s2 >= int(VICTIM_MIN_S * S)
+
+
+def test_victim_views_go_in_a_second_pass_without_overlapping():
+    from app.hlae import plan_passes
+    rnd = make_round()
+    h = add_victim_views(score_round([kill(2000 + i * S // 3, e) for i, e in enumerate(ENEMIES[:3])],
+                                     rnd, ME, Options()))
+    segs = [(s.start_tick, s.end_tick, s.pov_name, h.id, i) for i, s in enumerate(h.segments)]
+    passes = plan_passes(segs)
+    assert len(passes) == 2
+    assert [s[2] for s in passes[1]] == ["e1", "e2", "e3"]
+
+
+def test_no_kills_no_victim_views():
+    h = Highlight("x", 1, [], 1.0, "", [], None, [Segment(100, 500)])
+    assert add_victim_views(h).pieces == [] and len(h.segments) == 1

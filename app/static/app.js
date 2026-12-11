@@ -251,11 +251,13 @@ const MODES = [
 ];
 const SNIPERS = ["weapon_awp", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1"];
 const SETTINGS = {
-  pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", hook: "on",
+  pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", hook: "on", victim: "on",
   quality: "1280x720x60",
 };
 const HOOK_S = 3.3; // about how long the opening hook plays (1.15 s normal + 0.85 s at 0.4x)
 const TITLE_S = 1.5;
+const VICTIM_S = 2; // about how long each victim's view adds (highlights.VICTIM_PRE_S + VICTIM_POST_S)
+const VICTIM_MODES = ["best", "knife"];
 const setting = (k) => store.get("set." + k, SETTINGS[k]);
 
 async function showDemo(id, steamid, mode, token) {
@@ -329,6 +331,8 @@ function renderDemoPage() {
               <select data-set="names"><option value="off">Off</option><option value="on">On</option></select></label>
             <label title="Show the name of whoever is talking on voice chat, while you hear them">Who's talking
               <select data-set="voice"><option value="off">Off</option><option value="on">On</option></select></label>
+            <label title="After each kill, cut for a moment to the victim's own view of their death (best rounds and knife kills). Adds a second CS2 run">Victim's view
+              <select data-set="victim"><option value="on">On</option><option value="off">Off</option></select></label>
             <label title="Open the video with the best kill in slow motion. Pick another clip with its ⚡ Hook button">Opening hook
               <select data-set="hook"><option value="on">On</option><option value="off">Off</option></select></label>
             <label>Quality
@@ -524,7 +528,9 @@ function updateSummary() {
   const sel = state.highlights.filter((h) => h.selected);
   const all = state.highlights.length > 0 && sel.length === state.highlights.length;
   $("#sel-all").textContent = all ? "Deselect all" : "Select all";
-  const secs =sel.reduce((s, h) => s + h.duration_s, 0) + TITLE_S + (hookClip() ? HOOK_S : 0);
+  const victims = setting("victim") === "on" && VICTIM_MODES.includes(state.mode);
+  const secs = sel.reduce((s, h) => s + h.duration_s + (victims ? h.kills * VICTIM_S : 0), 0)
+    + TITLE_S + (hookClip() ? HOOK_S : 0);
   $("#summary").textContent = sel.length
     ? `${plural(sel.length, "clip")} · about ${Math.round(secs)} s of video` : "Tick the clips you want";
   $("#render").disabled = !sel.length;
@@ -541,6 +547,7 @@ async function render() {
     pre_s: +setting("pre"), post_s: +setting("post"), mvp_s: +setting("mvp"),
     until_death: idsWith("until_death"), until_round_end: idsWith("until_round_end"),
     hook: setting("hook") === "on", hook_id: hookClip()?.id || "",
+    victim_view: setting("victim") === "on",
     width, height, framerate,
   };
   $("#render").disabled = true;
@@ -711,7 +718,7 @@ view.addEventListener("change", (e) => {
   if (t.dataset.set) {
     store.set("set." + t.dataset.set, t.value);
     if (["pre", "post", "mvp"].includes(t.dataset.set)) loadHighlights({ quiet: true });
-    if (t.dataset.set === "hook") updateSummary();
+    if (["hook", "victim"].includes(t.dataset.set)) updateSummary();
     return;
   }
   const h = state.highlights.find((x) => x.id === t.dataset.id);

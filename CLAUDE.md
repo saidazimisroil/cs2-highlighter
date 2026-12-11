@@ -59,6 +59,13 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   and `compile.make_hook` cuts it from the already-recorded clip: normal speed, then `HOOK_SPEED`
   slow motion (`minterpolate`, audio pitched down with `asetrate`) and a white flash on the kill.
   No extra CS2 pass. A failed hook is logged and the video goes on without it.
+- **Victim's view** (`add_victim_views`, best/knife modes, on by default): after each kill the clip
+  cuts to the victim's view of their death, then back. The player's view stays one recording
+  (segment 0, which the hook uses). Victims' views are extra segments (`Segment.view == "victim"`),
+  and `Highlight.pieces` says how to cut them together; `compile.make_clip` trims the pieces with `-ss/-t`.
+  Kills within `VICTIM_GROUP_S` of each other are shown first, then each victim's view, with no
+  overlaps. The views replay moments that were already recorded, so they cost a second CS2 pass.
+  `plan_passes` only allows the small `MAX_OVERLAP` between segments from the same point of view.
 - X-ray and names over heads are plain cvars in `setup.cfg` (`spec_show_xray`,
   `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
   The crosshair is too (`hlae.crosshair_cvars`): the player's own via `cl_show_observer_crosshair 2`,

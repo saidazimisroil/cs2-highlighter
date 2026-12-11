@@ -53,3 +53,14 @@ def test_title_card_is_short(tmp_path):
     out = tmp_path / "title.mp4"
     make_title(out, tmp_path, "player", "de_test · 13–7", 320, 180, 30, lambda _: None)
     assert abs(probe(out)[0] - TITLE_S) < 0.1
+
+
+def test_clip_plays_pieces_of_its_recordings_in_order(tmp_path):
+    # own view cut at 1 s, the victim's view, then the rest of the own view
+    own, victim = clip(tmp_path / "own.mp4", 2.0), clip(tmp_path / "victim.mp4", 1.0)
+    talkers = [Talker("caller", 3, [(0.5, 1.8)])]
+    spec = ClipSpec("Round 1", [own, victim], ["", "VICTIM'S VIEW · e1"], [talkers, []],
+                    [(0, 0.0, 1.0), (1, 0.0, 1.0), (0, 1.0, 2.0)])
+    out = tmp_path / "out.mp4"
+    make_clip(spec, out, tmp_path, "label01", 320, 180, 30, lambda _: None)
+    assert abs(probe(out)[0] - 3.0) < 0.2

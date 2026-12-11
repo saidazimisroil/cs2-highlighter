@@ -36,6 +36,8 @@ class ClipSpec:
     segments: list[Path]
     captions: list[str] = field(default_factory=list)  # per segment, shown on top the whole time; "" = none
     voice: list[list[Talker]] = field(default_factory=list)  # per segment: who talks when
+    # (segment index, from_s, to_s) stretches of the recordings, played in order; [] = every segment whole
+    pieces: list[tuple[int, float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -174,18 +176,33 @@ def make_hook(hook: HookSpec, out: Path, w: int, h: int, fps: int, log: Log) -> 
     _run([*args, "-filter_complex", ";".join(chains), "-map", "[vout]", "-map", "[ca]", *ENC, str(out)], log)
 
 
+def _talkers_between(talkers: list[Talker], a: float, b: float) -> list[Talker]:
+    """The talkers of a segment, with times moved to a piece of it that runs from a to b seconds."""
+    out = []
+    for t in talkers:
+        times = [(max(x, a) - a, min(y, b) - a) for x, y in t.times if y > a and x < b]
+        if times:
+            out.append(Talker(t.name, t.team, times))
+    return out
+
+
 def make_clip(clip: ClipSpec, out: Path, work: Path, name: str, w: int, h: int, fps: int, log: Log) -> None:
-    """Joins a highlight's segments (hard cuts) and adds its lower-third label."""
+    """Joins a highlight's segments, or the pieces cut from them (hard cuts), and adds its lower-third label."""
     args, chains, pairs = [], [], []
     idx = 0
     font = _ff_path(find_font())
-    for k, seg in enumerate(clip.segments):
-        duration, has_audio = probe(seg)
-        args += ["-i", str(seg)]
+    probed = [probe(seg) for seg in clip.segments]
+    pieces = clip.pieces or [(k, 0.0, d) for k, (d, _) in enumerate(probed)]
+    for j, (k, a, b) in enumerate(pieces):
+        seg, (duration, has_audio) = clip.segments[k], probed[k]
+        a, b = max(0.0, min(a, duration)), min(b, duration)
+        if b - a < 1 / fps:
+            continue
+        args += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(seg)]
         v_in, a_in = f"{idx}:v", f"{idx}:a"
         idx += 1
         if not has_audio:
-            args += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            args += ["-f", "lavfi", "-t", f"{b - a:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
             a_in = f"{idx}:a"
             idx += 1
         n = len(pairs)
@@ -196,7 +213,7 @@ def make_clip(clip: ClipSpec, out: Path, work: Path, name: str, w: int, h: int, 
                     f"fontcolor=white:fontsize={h // 30}:x=(w-tw)/2:y={h // 14}:box=1:boxcolor=black@0.55:"
                     f"boxborderw={h // 80}")
         if k < len(clip.voice):
-            draw += _talker_boxes(clip.voice[k], work, f"{name}-s{k}", font, w, h)
+            draw += _talker_boxes(_talkers_between(clip.voice[k], a, b), work, f"{name}-s{j}", font, w, h)
         chains.append(f"[{v_in}]{_norm_v(w, h, fps)}{draw}[v{n}]")
         chains.append(f"[{a_in}]{NORM_A}[a{n}]")
         pairs.append(f"[v{n}][a{n}]")
@@ -212,6 +229,8 @@ def make_clip(clip: ClipSpec, out: Path, work: Path, name: str, w: int, h: int, 
         f"drawbox=x={w // 22 - pad - bar}:y=ih-{h // 6 + pad}:w={bar}:h={size + 2 * pad}:"
         f"color={ACCENT}:t=fill:enable='between(t,{LABEL_IN + 0.15},{LABEL_OUT - 0.15})'"
     )
+    if not pairs:
+        raise CompileError(f"Nothing to show in {clip.label}: its recordings are empty.")
     chains.append(f"{''.join(pairs)}concat=n={len(pairs)}:v=1:a=1[cv][ca]")
     chains.append(f"[cv]{label}[vout]")
     _run([*args, "-filter_complex", ";".join(chains), "-map", "[vout]", "-map", "[ca]", *ENC, str(out)], log)

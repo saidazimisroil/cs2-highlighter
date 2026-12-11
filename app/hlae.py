@@ -73,11 +73,15 @@ def plan_passes(segs: list[tuple]) -> list[list[tuple]]:
     """Splits segments (tuples starting with start_tick, end_tick) into passes that each play the demo
     forward only. Seeking back is very slow, so a segment that replays a moment already recorded (e.g.
     a death seen again from the killer's view) goes into another pass, i.e. another CS2 run. A small
-    overlap (MAX_OVERLAP) stays in the pass; build_cfgs starts that segment a little late instead."""
+    overlap (MAX_OVERLAP) stays in the pass; build_cfgs starts that segment a little late instead. That
+    is only allowed between segments from the same point of view (the third tuple item, if any): the
+    start of a victim's view, say, isn't shown anywhere else."""
+    pov = lambda s: s[2] if len(s) > 2 else ""  # noqa: E731
     passes: list[list[tuple]] = []
     for seg in sorted(segs):
         start = seg[0]
-        fit = next((p for p in passes if start > p[-1][0] and start >= p[-1][1] - MAX_OVERLAP), None)
+        fit = next((p for p in passes if start > p[-1][0] and start >= p[-1][1] - (
+            MAX_OVERLAP if pov(p[-1]) == pov(seg) else 0)), None)
         if fit is None:
             passes.append([seg])
         else:

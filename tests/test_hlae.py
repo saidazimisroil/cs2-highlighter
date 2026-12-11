@@ -136,6 +136,14 @@ def test_separate_and_slightly_overlapping_segments_share_one_pass():
     assert len(plan_passes([(5000, 8000), (6000, 9000)])) == 2  # big overlap: another pass
 
 
+def test_overlap_from_another_view_needs_another_pass():
+    # A victim's view that starts just before the player's view ends would start late in the same
+    # pass and miss the death, so a different point of view never shares a pass when overlapping.
+    segs = [(5000, 6000, ""), (6000 - MAX_OVERLAP // 2, 7000, "e1")]
+    assert len(plan_passes(segs)) == 2
+    assert len(plan_passes([(5000, 6000, ""), (6000, 7000, "e1")])) == 1  # touching is fine
+
+
 def test_segment_records_from_its_own_point_of_view():
     cfgs = build([(5000, 6000, ""), (9000, 9500, 'Kil"ler')])
     assert 'spec_player "DIAS_GEEK"' in cfgs["prep1.cfg"]

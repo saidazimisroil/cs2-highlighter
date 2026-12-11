@@ -17,7 +17,8 @@ from pydantic import BaseModel
 from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_patch, find_cs2_version, find_csdm, find_ffmpeg,
                      find_ffprobe, find_font, find_hlae)
 from .hlae_update import UpdateError, installed_info, support_warning, update_hlae
-from .highlights import MODES, Highlight, Options, detect_highlights, miss_weapons, pick_hook
+from .highlights import (MODES, VICTIM_MODES, Highlight, Options, add_victim_views, detect_highlights,
+                         miss_weapons, pick_hook)
 from .jobs import JobManager
 from .parser import MatchData, demo_summary, parse_demo
 from .render import RenderSettings, demo_warning
@@ -265,6 +266,7 @@ class JobIn(BaseModel):
     names: bool = False  # player names over their heads
     voice: bool = False  # show who is talking on voice chat
     hook: bool = True  # open with the best moment in slow motion
+    victim_view: bool = True  # after each kill, cut to the victim's view of their death
     hook_id: str = ""  # which clip's moment the hook uses; "" = the best one
     width: int = 1280
     height: int = 720
@@ -287,6 +289,8 @@ async def create_job(body: JobIn):
         raise HTTPException(400, "Pick at least one highlight")
     for h in hs:
         h.selected = True  # every clip sent is in the video, whatever the automatic picks were
+        if body.victim_view and _mode(body.mode) in VICTIM_MODES:
+            add_victim_views(h)
     hook = pick_hook(hs, body.hook_id) if body.hook else None
     job = jobs.submit(
         hook_id=hook.id if hook else "",

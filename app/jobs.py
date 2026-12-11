@@ -60,6 +60,21 @@ class Job:
         }
 
 
+def _caption(seg: Segment) -> str:
+    if seg.view == "victim":
+        return f"VICTIM'S VIEW · {seg.pov_name}"
+    return f"KILLER'S VIEW · {seg.pov_name}" if seg.pov else ""
+
+
+def _pieces(h: Highlight) -> list[tuple[int, float, float]]:
+    """h.pieces as (segment index, from_s, to_s) within each segment's recording."""
+    out = []
+    for p in h.pieces:
+        start = h.segments[p.segment].start_tick
+        out.append((p.segment, (p.start_tick - start) / TICKRATE, (p.end_tick - start) / TICKRATE))
+    return out
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "player"
 
@@ -103,9 +118,9 @@ class JobManager:
         for seg in sorted(segments, key=lambda r: r.index):
             by_highlight.setdefault(seg.highlight_id, []).append(seg.path)
         spans = self._voice_spans(job) if s.voice else []
-        clips = [ClipSpec(h.label, by_highlight[h.id],
-                          [f"KILLER'S VIEW · {s.pov_name}" if s.pov else "" for s in h.segments],
-                          [self._talkers(job, h, seg, spans) for seg in h.segments] if spans else [])
+        clips = [ClipSpec(h.label, by_highlight[h.id], [_caption(seg) for seg in h.segments],
+                          [self._talkers(job, h, seg, spans) for seg in h.segments] if spans else [],
+                          _pieces(h))
                  for h in job.highlights if h.id in by_highlight]
         won, lost = job.match.score_for(job.steamid)
         suffix = "" if job.mode == "best" else f"_{job.mode}"

@@ -27,6 +27,15 @@ HOOK_PRE_S = 1.5  # the hook starts this long before the moment, at normal speed
 HOOK_SLOW_LEAD_S = 0.35  # slow motion starts this long before the moment (the flick and the shot)
 HOOK_TAIL_S = 0.5  # and the hook ends this long after it, still slowed down
 
+# Victim's view (add_victim_views): after a kill the clip cuts to the victim's own view of their death
+VICTIM_PRE_S = 1.5  # the victim's view starts this long before they die
+VICTIM_POST_S = 0.5  # and ends this long after
+VICTIM_MIN_S = 0.75  # but shows at least this much, even when kills come quickly
+VICTIM_DEATH_MIN = TICKRATE // 4  # ticks a victim's view always runs past their death
+VICTIM_CUT_S = 0.6  # the player's view cuts away this long after the kill
+VICTIM_GROUP_S = 2.0  # kills this close together are shown first, then all their victims' views
+VICTIM_MODES = ("best", "knife")  # modes whose clips are built around the player's kills
+
 # Recording modes: "best" scores every round with a kill; the others collect one kind of moment.
 MODES = {"best": "HIGHLIGHTS", "knife": "KNIFE KILLS", "misses": "MISSED SHOTS",  # mode -> title card text
          "deaths": "DEATHS"}
@@ -66,6 +75,16 @@ class Segment:
     end_tick: int
     pov: str = ""  # steamid of the player the camera follows; "" = the selected player
     pov_name: str = ""
+    view: str = ""  # "" = the player's own view, "killer" (deaths mode) or "victim" (add_victim_views)
+
+
+@dataclass
+class Piece:
+    """A stretch of one recorded segment. A clip with pieces plays them in order (hard cuts); without
+    pieces it plays its segments whole."""
+    segment: int  # index into Highlight.segments
+    start_tick: int
+    end_tick: int
 
 
 @dataclass
@@ -84,6 +103,7 @@ class Highlight:
     until_round_end: bool = False  # clip runs on until the round ends
     misses: int = 0  # missed bursts in the clip (misses mode)
     moment_tick: int | None = None  # the clip's key moment, slowed down in the opening hook
+    pieces: list[Piece] = field(default_factory=list)  # how the segments are cut together; [] = each whole
 
     @property
     def duration_s(self) -> float:
@@ -134,6 +154,48 @@ def hook_window(seg: Segment, moment_tick: int) -> tuple[float, float, float] | 
     slow = max(start, m - HOOK_SLOW_LEAD_S)
     end = min(length, m + HOOK_TAIL_S)
     return (round(start, 3), round(slow, 3), round(end, 3)) if end - slow >= 0.2 else None
+
+
+def add_victim_views(h: Highlight) -> Highlight:
+    """Cuts from the player's view to each victim's view of their own death, then back. The player's
+    view (segment 0) stays one recording; the victims' views are extra segments that replay moments
+    already recorded, so they go into a second CS2 pass (hlae.plan_passes). Kills close together
+    (VICTIM_GROUP_S) are shown first, then their victims' views one after another."""
+    if not h.kills or not h.segments:
+        return h
+    own = h.segments[0]
+    kills = sorted((k for k in h.kills if k.victim and own.start_tick <= k.tick < own.end_tick), key=lambda k: k.tick)
+    groups: list[list[Death]] = []
+    for k in kills:
+        if groups and k.tick - groups[-1][-1].tick <= VICTIM_GROUP_S * TICKRATE:
+            groups[-1].append(k)
+        else:
+            groups.append([k])
+    segments, pieces, pos = list(h.segments), [], own.start_tick
+    for group in groups:
+        cut = min(group[-1].tick + int(VICTIM_CUT_S * TICKRATE), own.end_tick)
+        if cut > pos:
+            pieces.append(Piece(0, pos, cut))
+            pos = cut
+        views: list[list] = []  # [start, end, kill]
+        for k in group:
+            start, end = k.tick - int(VICTIM_PRE_S * TICKRATE), k.tick + int(VICTIM_POST_S * TICKRATE)
+            if views:
+                # Don't replay the previous victim's last moments, but keep this one's view at least
+                # VICTIM_MIN_S long. Views must not overlap (they're from different players, so each
+                # would need its own CS2 pass): trim the previous one, keeping its death on screen.
+                prev = views[-1]
+                start = max(start, min(prev[1], k.tick - int(VICTIM_MIN_S * TICKRATE)))
+                prev[1] = min(prev[1], max(start, prev[2].tick + VICTIM_DEATH_MIN))
+                start = max(start, prev[1])
+            views.append([start, end, k])
+        for start, end, k in views:
+            segments.append(Segment(start, end, k.victim, k.victim_name, "victim"))
+            pieces.append(Piece(len(segments) - 1, start, end))
+    if pos < own.end_tick:
+        pieces.append(Piece(0, pos, own.end_tick))
+    h.segments, h.pieces = segments, pieces
+    return h
 
 
 def player_kills(deaths: list[Death], rnd: Round, steamid: str) -> list[Death]:
@@ -375,7 +437,7 @@ def detect_deaths(match: MatchData, steamid: str, opts: Options) -> list[Highlig
         segments = [own]
         killer_dead = any(x.victim == d.attacker and x.tick < d.tick for x in match.deaths if x.round == d.round)
         if d.attacker and d.attacker != steamid and not killer_dead:
-            segments.append(Segment(own.start_tick, own.end_tick, d.attacker, d.attacker_name))
+            segments.append(Segment(own.start_tick, own.end_tick, d.attacker, d.attacker_name, "killer"))
         out.append(Highlight(
             id=f"d{d.tick}", round=rnd.number, kills=[], score=1.0, label=_death_label(d, rnd, steamid),
             tags=["DEATH"], clutch=None, segments=segments, selected=True, death_tick=d.tick,
