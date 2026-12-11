@@ -101,9 +101,15 @@ Set `CS2HL_RENDER_MODE` before `run.bat` to pick how CS2 is driven:
 - **The app warns about a demo's version**: CS2 itself crashes loading that demo, even without
   this app. Keep the demo and try after the next CS2 update. Known pairs go in `CRASHING_DEMOS`
   in `app/render.py` (none are listed right now); the warning stops by itself once CS2 updates.
+- **CS2 starts with "Error - AfxHookSource2" dialogs** ("Problem in …\addresses.cpp",
+  "…\DeathMsg.cpp", "Failed to detour DeathMsg functions"): CS2 updated after your HLAE was
+  released, so HLAE can't find what it hooks. The sidebar then shows **HLAE outdated?**: click
+  **Update HLAE** to install the newest release from advancedfx's GitHub (CS2 and HLAE must be
+  closed). advancedfx usually ships a fix within a few days of a CS2 update. You can also download
+  `hlae_*.zip` from https://github.com/advancedfx/advancedfx/releases yourself.
 - **CS2 crashes on one demo**: try another. If that one works, CS2 can't play the first demo.
 - **CS2 crashes on every demo**: usually a CS2 update broke HLAE (or CS Demo Manager's plugin in
-  the `config` / `per-clip` modes). Update HLAE and try again.
+  the `config` / `per-clip` modes). Use **Update HLAE** in the sidebar and try again.
 - **Wrong number of video files** (`config` mode): try `CS2HL_RENDER_MODE=per-clip`.
 - The generated cfgs are in `game\csgo\cfg\cs2hl\` while recording (`hlae` mode); the config sent
   to CS Demo Manager is saved as `data\renders\<job>\csdm-config.json` (other modes).

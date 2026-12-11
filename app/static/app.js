@@ -62,12 +62,32 @@ const state = {
 // ---- sidebar --------------------------------------------------------------------------------
 async function loadStatus() {
   const s = await api("/api/status");
-  const chip = (ok, label, tip) => `<span class="chip ${ok ? "ok" : "bad"}" title="${esc(tip || "")}">${label}</span>`;
+  const chip = (ok, label, tip, cls) => `<span class="chip ${cls || (ok ? "ok" : "bad")}" title="${esc(tip || "")}">${label}</span>`;
+  const hlaeTip = s.hlae_warning || (s.hlae ? `${s.hlae}${s.hlae_version ? ` (${s.hlae_version})` : ""}`
+                                            : "HLAE.exe not found — see README setup");
   const recorder = s.mode === "hlae"
-    ? chip(s.hlae, "HLAE", s.hlae || "HLAE.exe not found — see README setup") +
+    ? chip(s.hlae, s.hlae_warning ? "HLAE outdated?" : "HLAE", hlaeTip, s.hlae_warning && "warn") +
       chip(s.cs2, "CS2", s.cs2 || "cs2.exe not found — set CS2_PATH")
     : chip(s.csdm, "CS Demo Manager", s.csdm || "csdm.exe not found — see README setup");
-  $("#status").innerHTML = recorder + chip(s.ffmpeg && s.ffprobe, "FFmpeg", s.ffmpeg || "not found");
+  const update = s.mode === "hlae" && (s.hlae_warning || !s.hlae)
+    ? `<button id="hlae-update" class="link small" title="${esc(s.hlae_warning || "")}">${s.hlae ? "Update HLAE" : "Install HLAE"}</button>`
+    : "";
+  $("#status").innerHTML = recorder + chip(s.ffmpeg && s.ffprobe, "FFmpeg", s.ffmpeg || "not found") + update;
+  const btn = $("#hlae-update");
+  if (btn) btn.onclick = updateHlae;
+}
+
+async function updateHlae(e) {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Updating HLAE…";
+  try {
+    const r = await postJSON("/api/hlae/update", {});
+    toast(esc(r.message));
+  } catch (err) {
+    toast(`HLAE update failed: ${esc(err.message)}`, 10000);
+  }
+  loadStatus();
 }
 
 // recently opened demos: [[id, opened at (s)], …], newest first

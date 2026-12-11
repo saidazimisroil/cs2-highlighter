@@ -60,6 +60,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .chip.ok::before { content: "● "; color: var(--ok); }
 .chip.bad::before { content: "● "; color: var(--err); }
 .chip.bad { color: var(--text); }
+.chip.warn::before { content: "● "; color: var(--accent); }
+.chip.warn { color: var(--text); border-color: var(--accent); }
+.status #hlae-update { flex-basis: 100%; text-align: left; }
 
 .view { overflow-y: auto; min-width: 0; }
 .page { max-width: 1120px; margin: 0 auto; padding: 28px 28px 0; }

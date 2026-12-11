@@ -74,8 +74,8 @@ def find_cs2():
     return _first_existing([os.environ.get("CS2_PATH"), *(lib / rel for lib in _steam_libraries())])
 
 
-def find_cs2_version() -> int | None:
-    """Installed CS2 version, numbered like demos: PatchVersion=1.41.9.4 -> 14194."""
+def find_cs2_patch() -> tuple[int, ...] | None:
+    """Installed CS2 PatchVersion from steam.inf: 1.42.0.1 -> (1, 42, 0, 1)."""
     cs2 = find_cs2()
     if not cs2:
         return None
@@ -83,8 +83,14 @@ def find_cs2_version() -> int | None:
         text = (Path(cs2).parents[2] / "csgo" / "steam.inf").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    m = re.search(r"^PatchVersion=([\d.]+)", text, re.M)
-    return int(m.group(1).replace(".", "")) if m else None
+    m = re.search(r"^PatchVersion=(\d+(?:\.\d+)*)", text, re.M)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def find_cs2_version() -> int | None:
+    """Installed CS2 version, numbered like demos: PatchVersion=1.41.9.4 -> 14194."""
+    patch = find_cs2_patch()
+    return int("".join(map(str, patch))) if patch else None
 
 
 def find_font():

@@ -14,8 +14,9 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_version, find_csdm, find_ffmpeg, find_ffprobe,
-                     find_font, find_hlae)
+from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_patch, find_cs2_version, find_csdm, find_ffmpeg,
+                     find_ffprobe, find_font, find_hlae)
+from .hlae_update import UpdateError, installed_info, support_warning, update_hlae
 from .highlights import MODES, Highlight, Options, detect_highlights, miss_weapons, pick_hook
 from .jobs import JobManager
 from .parser import MatchData, demo_summary, parse_demo
@@ -138,8 +139,21 @@ def _ids(csv: str) -> set[str]:
 
 @app.get("/api/status")
 def status():
-    return {"mode": os.environ.get("CS2HL_RENDER_MODE", "hlae"), "csdm": find_csdm(), "hlae": find_hlae(),
+    hlae = find_hlae()
+    return {"mode": os.environ.get("CS2HL_RENDER_MODE", "hlae"), "csdm": find_csdm(), "hlae": hlae,
+            "hlae_version": installed_info(hlae)["version"], "hlae_warning": support_warning(hlae, find_cs2_patch()),
             "cs2": find_cs2(), "ffmpeg": find_ffmpeg(), "ffprobe": find_ffprobe(), "font": find_font()}
+
+
+@app.post("/api/hlae/update")
+def hlae_update():
+    """Installs the newest HLAE release from GitHub over the copy the app uses."""
+    if any(j.status not in ("done", "error") for j in jobs.jobs.values()):
+        raise HTTPException(409, "A render is queued or running. Update HLAE when it has finished.")
+    try:
+        return update_hlae()
+    except UpdateError as e:
+        raise HTTPException(502, str(e))
 
 
 @app.get("/api/demos")

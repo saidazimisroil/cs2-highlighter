@@ -104,6 +104,15 @@ def test_xray_and_names_can_be_turned_on():
     assert "cl_teamid_overhead_mode 2" in lines
 
 
+def test_crosshair_is_always_drawn():
+    # The player's own crosshair if the demo has it, else a visible fallback; set every run.
+    lines = build([(5000, 6000)])["setup.cfg"].splitlines()
+    assert "crosshair 1" in lines
+    assert "cl_show_observer_crosshair 2" in lines
+    cheats = lines.index("sv_cheats 1")
+    assert all(i > cheats for i, l in enumerate(lines) if "crosshair" in l)
+
+
 def test_empty_takes_left_at_demo_end_are_ignored(tmp_path):
     # HLAE wrote a header-only take0001 next to the real audio when the demo ended.
     for take, size in (("take0000", 15_000_000), ("take0001", 44)):

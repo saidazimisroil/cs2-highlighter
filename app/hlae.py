@@ -10,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .config import DATA_DIR, TICKRATE, find_cs2, find_ffmpeg, find_hlae
+from .config import DATA_DIR, TICKRATE, find_cs2, find_cs2_patch, find_ffmpeg, find_hlae
 from .render import RenderedSegment, RenderError, RenderSettings, Log
 
 MIN_TICK = 96            # commands right after the demo loads can be skipped by the game
@@ -50,6 +50,25 @@ def overhead_names(on: bool) -> list[str]:
     return [f"cl_teamid_overhead_mode {2 if on else 1}"]
 
 
+def crosshair_cvars() -> list[str]:
+    """Always draw a crosshair: the recorded player's own when the demo carries it
+    (cl_show_observer_crosshair 2), otherwise our own, set here to a clearly visible classic static
+    one. Written every run because the cs2-profile keeps cvars, and its crosshair came from Steam
+    Cloud (tiny, easy to lose at 720p). -afxDisableSteamStorage keeps these from syncing back."""
+    return ["crosshair 1",
+            "cl_drawhud 1",
+            "cl_show_observer_crosshair 2",
+            "cl_crosshairstyle 4",
+            "cl_crosshaircolor 1",
+            "cl_crosshairalpha 255",
+            "cl_crosshairsize 3",
+            "cl_crosshairgap -1",
+            "cl_crosshairthickness 1",
+            "cl_crosshairdot 0",
+            "cl_crosshair_drawoutline 1",
+            "cl_crosshair_outlinethickness 1"]
+
+
 def plan_passes(segs: list[tuple]) -> list[list[tuple]]:
     """Splits segments (tuples starting with start_tick, end_tick) into passes that each play the demo
     forward only. Seeking back is very slow, so a segment that replays a moment already recorded (e.g.
@@ -85,6 +104,7 @@ def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
         "r_show_build_info 0",
         f"spec_show_xray {int(settings.xray)}",
         *overhead_names(settings.names),
+        *crosshair_cvars(),
         "mirv_deathmsg lifetime 5",
         "mirv_deathmsg filter clear",
         *killfeed_filters(steamid, settings.killfeed_all),
@@ -185,6 +205,9 @@ def render_hlae(demo_path, steamid, player_name, highlights, out_dir: Path,
         raise RenderError("CS2 is already running. Close it and try again.")
     if not _running("steam.exe"):
         raise RenderError("Steam isn't running. Start Steam (signed in), then try again.")
+    from .hlae_update import support_warning
+    if warning := support_warning(hlae, find_cs2_patch()):
+        log("Warning: " + warning + " (Update HLAE is in the sidebar.)")
     hlae, cs2 = Path(hlae), Path(cs2)
     _ensure_ffmpeg_ini(hlae)
 
@@ -270,7 +293,7 @@ def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, playe
             if crashed:
                 raise RenderError(f"CS2 crashed during recording (crash dump: {next(iter(crashed)).name}). "
                                   "Try another demo: if that works, CS2 can't play this one. If every demo "
-                                  "crashes, a CS2 update may have broken HLAE, so update HLAE.")
+                                  "crashes, a CS2 update may have broken HLAE: use Update HLAE in the sidebar.")
             raise RenderError(f"Segment {n} wasn't recorded ({video} is missing). CS2 may have closed early.")
         out.append(RenderedSegment(hid, i, _mux(video, _best_take(out_dir / str(n)), out_dir / f"{n}.mp4", log)))
     return out

@@ -61,6 +61,8 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   No extra CS2 pass. A failed hook is logged and the video goes on without it.
 - X-ray and names over heads are plain cvars in `setup.cfg` (`spec_show_xray`,
   `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
+  The crosshair is too (`hlae.crosshair_cvars`): the player's own via `cl_show_observer_crosshair 2`,
+  else a visible static fallback, since the profile's Steam Cloud crosshair is tiny.
 - **jobs.py**: one worker thread with a queue, because only one CS2 instance can run at a time.
   Exceptions become `job.error`, and the traceback goes into the job log shown in the UI.
 - **main.py**: FastAPI plus the static frontend. Demos registered by path or upload are stored in
