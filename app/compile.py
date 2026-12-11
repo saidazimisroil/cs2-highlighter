@@ -107,9 +107,9 @@ def _fade_alpha(t_in: float, t_out: float, f: float = 0.3) -> str:
 def _talker_boxes(talkers: list[Talker], work: Path, name: str, font: str, w: int, h: int) -> str:
     """drawtext/drawbox filters (each starting with ",") that show each talker's name in a row on the
     left while they speak (rows from voice.assign_slots)."""
-    size, pad = h // 32, h // 90
-    bar = max(3, h // 160)
-    x, top, step = w // 60 + bar + pad, int(h * 0.36), size + 2 * pad + h // 90
+    size, pad = h // 48, h // 144  # 15 px text at 720p: readable without covering the view
+    bar = max(2, h // 240)
+    x, top, step = w // 60 + bar + pad, int(h * 0.36), size + 2 * pad + h // 144
     # one enable expression per (talker, row), covering every stretch they spend in that row
     shown: dict[tuple[int, int], list[str]] = {}
     for i, row, a, b in assign_slots([t.times for t in talkers], MAX_TALKERS):
