@@ -107,6 +107,14 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   user's real CS2 settings.
 - **Crash detection**: a missing `video.mp4` plus a new `*.mdmp` in `game/bin/win64/` means CS2
   crashed. Each segment's video and `take*/audio.wav` are muxed into `raw/<n>.mp4`.
+- **Retries**: `RenderError(retryable=True)` (crash, CS2 didn't start, segment missing, csdm "Game
+  error") makes `render.render` try again `AUTO_RETRIES` times (`CS2HL_RETRIES`). The `done` dict
+  ((highlight id, segment index) → file, kept on `Job.recorded`) is filled as segments finish, so a
+  retry records only the rest; after a crash a segment counts only once the next one has started
+  (`complete_segments`). Each attempt writes to a fresh `passN` / `tryN` folder. Missing tools,
+  Steam not running, a CS2 the user left open, or a running anti-cheat driver (`ANTICHEAT_SERVICES`,
+  checked with `sc query`) are not retryable. `POST /api/jobs/{id}/retry` re-queues a failed job
+  with its recordings (the UI's Retry button).
 
 Changes here can only be verified by a real render: it needs Steam running, CS2 not running,
 and anti-cheat that blocks HLAE (e.g. the FACEIT driver) turned off. The unit tests only check

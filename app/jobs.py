@@ -37,6 +37,9 @@ class Job:
     error: str | None = None
     created: float = field(default_factory=time.time)
     finished: float | None = None
+    attempts: int = 0  # runs of this job: 1, plus one per Retry
+    # segments recorded so far, (highlight id, segment index) -> file; a Retry records only the rest
+    recorded: dict[tuple[str, int], Path] = field(default_factory=dict)
 
     def add_log(self, line: str) -> None:
         self.log.append(line)
@@ -57,6 +60,8 @@ class Job:
             "error": self.error,
             "created": self.created,
             "finished": self.finished,
+            "attempts": self.attempts,
+            "retryable": self.status == "error",
         }
 
 
@@ -91,9 +96,22 @@ class JobManager:
         self._queue.put(job)
         return job
 
+    def retry(self, job_id: str) -> Job:
+        """Runs a failed job again. Segments it already recorded are kept, so CS2 only records the rest
+        (and a job that failed while compiling goes straight back to compiling)."""
+        job = self.jobs[job_id]
+        if job.status != "error":
+            raise ValueError("Only a failed render can be retried.")
+        job.status, job.error, job.finished = "queued", None, None
+        job.add_log("")
+        job.add_log(f"—— Retry ({len(job.recorded)} segment(s) already recorded) ——")
+        self._queue.put(job)
+        return job
+
     def _worker(self) -> None:
         while True:
             job = self._queue.get()
+            job.attempts += 1
             try:
                 self._run(job)
                 job.status = "done"
@@ -109,9 +127,8 @@ class JobManager:
         work = RENDERS_DIR / job.id
         s = job.settings
         job.status = "recording"
-        job.add_log("Starting CS2. Don't use the game window while it records.")
         segments = render(job.demo_path, job.steamid, job.player_name, job.highlights,
-                          work / "raw", s, job.add_log)
+                          work / "raw", s, job.add_log, done=job.recorded)
 
         job.status = "compiling"
         by_highlight: dict[str, list[Path]] = {}

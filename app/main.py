@@ -316,6 +316,17 @@ def get_job(job_id: str):
     return job.to_dict()
 
 
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str):
+    """Runs a failed render again, keeping the segments it already recorded."""
+    if job_id not in jobs.jobs:
+        raise HTTPException(404, "Unknown job")
+    try:
+        return jobs.retry(job_id).to_dict()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.get("/api/jobs/{job_id}/video")
 def get_video(job_id: str):
     job = jobs.jobs.get(job_id)

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .config import DATA_DIR, TICKRATE, find_cs2, find_cs2_patch, find_ffmpeg, find_hlae
-from .render import RenderedSegment, RenderError, RenderSettings, Log
+from .render import Done, RenderedSegment, RenderError, RenderSettings, Log, fresh_dir
 
 MIN_TICK = 96            # commands right after the demo loads can be skipped by the game
 # FACEIT demos start paused; ~3 s after loading CS2 then skips back to tick 0 (before the first
@@ -28,6 +28,12 @@ IDLE_TIMEOUT = 45         # seconds CS2 may stay open after the last segment's v
 WAV_HEADER = 44           # bytes in a WAV file with no samples
 MAX_OVERLAP = 2 * TICKRATE  # a segment starting this much before the previous one ends still shares its pass
 PASS_PAUSE = 5            # seconds between one pass's CS2 closing and the next one starting
+CS2_CLOSE_WAIT = 120      # seconds to wait for a CS2 the user left open before giving up
+LINGER_WAIT = 30          # seconds our own CS2 from the previous pass may take to close before it's killed
+# Anti-cheat drivers that stop HLAE from injecting into CS2 (Windows service name -> what to call it).
+ANTICHEAT_SERVICES = {"FACEIT": "the FACEIT anti-cheat", "ESEADriver2": "the ESEA anti-cheat"}
+ANTICHEAT_HINT = ("Turn it off and reboot (FACEIT: Disable driver from its tray icon), then press Retry. "
+                  "Turn it back on before you play.")
 
 
 def _slash(p: Path) -> str:
@@ -160,6 +166,26 @@ def _running(image: str) -> bool:
     return f'"{image.lower()}"' in out.lower()
 
 
+def _wait_closed(image: str, timeout: float) -> bool:
+    t0 = time.time()
+    while _running(image):
+        if time.time() - t0 > timeout:
+            return False
+        time.sleep(2)
+    return True
+
+
+def anticheat_running() -> list[str]:
+    """Names of the anti-cheat drivers in ANTICHEAT_SERVICES that are running now."""
+    out = []
+    for service, name in ANTICHEAT_SERVICES.items():
+        res = subprocess.run(["sc", "query", service], capture_output=True, text=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        if "RUNNING" in res.stdout:
+            out.append(name)
+    return out
+
+
 def _kill(image: str) -> None:
     subprocess.run(["taskkill", "/IM", image, "/F"], capture_output=True,
                    creationflags=subprocess.CREATE_NO_WINDOW)
@@ -199,23 +225,31 @@ def _mux(video: Path, wav: Path | None, out: Path, log: Log) -> Path:
 
 
 def render_hlae(demo_path, steamid, player_name, highlights, out_dir: Path,
-                settings: RenderSettings, log: Log) -> list[RenderedSegment]:
+                settings: RenderSettings, log: Log, done: Done | None = None) -> list[RenderedSegment]:
+    """Records the segments of highlights that aren't in done yet, adding each one to done as soon as
+    it's known to be complete, so a failed run keeps what it recorded (see render.render)."""
+    done = {} if done is None else done
     hlae, cs2 = find_hlae(), find_cs2()
     if not hlae:
         raise RenderError("HLAE.exe not found. Install HLAE (e.g. from CS Demo Manager's settings) or set HLAE_PATH.")
     if not cs2:
         raise RenderError("cs2.exe not found. Set CS2_PATH to ...\\game\\bin\\win64\\cs2.exe.")
     if _running("cs2.exe"):
-        raise RenderError("CS2 is already running. Close it and try again.")
+        log(f"CS2 is open. Close it and recording starts by itself (waiting up to {CS2_CLOSE_WAIT} s)…")
+        if not _wait_closed("cs2.exe", CS2_CLOSE_WAIT):
+            raise RenderError("CS2 is already running. Close it and press Retry.")
     if not _running("steam.exe"):
         raise RenderError("Steam isn't running. Start Steam (signed in), then try again.")
     from .hlae_update import support_warning
     if warning := support_warning(hlae, find_cs2_patch()):
         log("Warning: " + warning + " (Update HLAE is in the sidebar.)")
+    if anticheat := anticheat_running():
+        log(f"Warning: {' and '.join(anticheat)} is running and usually stops HLAE from starting CS2.")
     hlae, cs2 = Path(hlae), Path(cs2)
     _ensure_ffmpeg_ini(hlae)
 
-    segs = [(s.start_tick, s.end_tick, s.pov_name, h.id, i) for h in highlights for i, s in enumerate(h.segments)]
+    segs = [(s.start_tick, s.end_tick, s.pov_name, h.id, i) for h in highlights for i, s in enumerate(h.segments)
+            if (h.id, i) not in done]
     passes = plan_passes(segs)
     cfg_dir = cs2.parents[2] / "csgo" / "cfg" / CFG_DIR
     out = []
@@ -226,17 +260,28 @@ def render_hlae(demo_path, steamid, player_name, highlights, out_dir: Path,
             log(f"Pass {n}/{len(passes)}: " + ("each moment once." if n == 1 else
                                               "replaying moments from another player's view."))
         out += _record_pass(hlae, cs2, cfg_dir, demo_path, steamid, player_name, pass_segs,
-                            out_dir / f"pass{n}", settings, log)
+                            fresh_dir(out_dir, "pass"), settings, log, done)
     for f in cfg_dir.glob("*.cfg"):
         f.unlink()
     return out
 
 
+def complete_segments(out_dir: Path, count: int, crashed: bool) -> list[int]:
+    """Which of segments 1..count (recorded in order into out_dir/<n>/video.mp4) are complete. After a
+    crash the newest video may have been cut off mid-recording, so a segment only counts once the next
+    one has started; otherwise every non-empty video does."""
+    def ok(n: int) -> bool:
+        video = out_dir / str(n) / "video.mp4"
+        return video.is_file() and video.stat().st_size > 0
+    return [n for n in range(1, count + 1)
+            if ok(n) and (not crashed or (out_dir / str(n + 1) / "video.mp4").exists())]
+
+
 def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, player_name, segs: list[tuple],
-                 out_dir: Path, settings: RenderSettings, log: Log) -> list[RenderedSegment]:
+                 out_dir: Path, settings: RenderSettings, log: Log, done: Done) -> list[RenderedSegment]:
     """One CS2 run that records segs (start, end, pov_name, highlight id, segment index) in order."""
-    if _running("cs2.exe"):
-        raise RenderError("CS2 is already running. Close it and try again.")
+    if not _wait_closed("cs2.exe", LINGER_WAIT):  # still shutting down after the previous pass
+        _kill("cs2.exe")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     for old in cfg_dir.glob("*.cfg"):
@@ -259,8 +304,11 @@ def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, playe
     while not _running("cs2.exe"):
         if time.time() - t0 > START_TIMEOUT:
             _kill("HLAE.exe")
+            if anticheat := anticheat_running():
+                raise RenderError(f"CS2 didn't start: {' and '.join(anticheat)} is running and blocks HLAE. "
+                                  + ANTICHEAT_HINT)
             raise RenderError("CS2 didn't start. If HLAE showed an error, close anti-cheat software "
-                              "(e.g. disable the FACEIT driver and reboot) and try again.")
+                              "(e.g. disable the FACEIT driver and reboot) and try again.", retryable=True)
         time.sleep(2)
     log("CS2 started. It jumps to each segment and records it; don't use the game window.")
 
@@ -270,6 +318,7 @@ def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, playe
     while _running("cs2.exe"):
         if time.time() - t0 > RUN_TIMEOUT:
             _kill("cs2.exe")
+            _kill("HLAE.exe")
             raise RenderError("Recording took too long and was stopped.")
         for n in range(1, len(segs) + 1):
             if n not in seen and (out_dir / str(n) / "video.mp4").exists():
@@ -289,15 +338,22 @@ def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, playe
     _kill("HLAE.exe")
     log("CS2 closed.")
 
+    crashed = set(cs2.parent.glob("*.mdmp")) - dumps_before
+    complete = complete_segments(out_dir, len(segs), bool(crashed))
     out = []
-    for n, (_, _, _, hid, i) in enumerate(segs, 1):
-        video = out_dir / str(n) / "video.mp4"
-        if not video.is_file() or video.stat().st_size == 0:
-            crashed = set(cs2.parent.glob("*.mdmp")) - dumps_before
-            if crashed:
-                raise RenderError(f"CS2 crashed during recording (crash dump: {next(iter(crashed)).name}). "
-                                  "Try another demo: if that works, CS2 can't play this one. If every demo "
-                                  "crashes, a CS2 update may have broken HLAE: use Update HLAE in the sidebar.")
-            raise RenderError(f"Segment {n} wasn't recorded ({video} is missing). CS2 may have closed early.")
-        out.append(RenderedSegment(hid, i, _mux(video, _best_take(out_dir / str(n)), out_dir / f"{n}.mp4", log)))
+    for n in complete:  # kept even if this pass failed, so a retry only records the rest
+        _, _, _, hid, i = segs[n - 1]
+        done[(hid, i)] = _mux(out_dir / str(n) / "video.mp4", _best_take(out_dir / str(n)), out_dir / f"{n}.mp4", log)
+        out.append(RenderedSegment(hid, i, done[(hid, i)]))
+    if len(complete) < len(segs):
+        if complete:
+            log(f"Kept {len(complete)} of {len(segs)} segment(s) recorded before the failure.")
+        if crashed:
+            raise RenderError(f"CS2 crashed during recording (crash dump: {next(iter(crashed)).name}). "
+                              "If it keeps crashing, try another demo: if that works, CS2 can't play this one. "
+                              "If every demo crashes, a CS2 update may have broken HLAE: use Update HLAE in "
+                              "the sidebar.", retryable=True)
+        n = next(n for n in range(1, len(segs) + 1) if n not in complete)
+        raise RenderError(f"Segment {n} wasn't recorded ({out_dir / str(n) / 'video.mp4'} is missing). "
+                          "CS2 may have closed early.", retryable=True)
     return out

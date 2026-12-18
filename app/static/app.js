@@ -618,6 +618,8 @@ function renderJob(job) {
       <span class="badge ${job.status}">${STATUS_TEXT[job.status] || job.status}</span>
     </div>
     ${job.error ? `<div class="err">${esc(job.error)}</div>` : ""}
+    ${job.retryable ? `<button class="primary" style="margin-top:10px" data-retry="${esc(job.id)}"
+      title="Runs it again. Clips already recorded are kept.">Retry</button>` : ""}
     ${job.status === "done" ? `<div class="muted small" style="margin-top:6px">Saved to the library below.</div>` : ""}
     <details ${logOpen ? "open" : ""}><summary class="muted small" style="margin-top:8px;cursor:pointer">Log</summary>
       <pre>${esc((job.log || []).join("\n"))}</pre></details>`;
@@ -704,6 +706,15 @@ view.addEventListener("click", (e) => {
     updateSummary();
   } else if (t.closest("#render")) {
     render();
+  } else if (t.closest("[data-retry]")) {
+    const btn = t.closest("[data-retry]");
+    btn.disabled = true;
+    postJSON(`/api/jobs/${btn.dataset.retry}/retry`, {}).then((job) => {
+      state.jobs.set(job.id, job);
+      renderJob(job);
+      renderSidebar();
+      poll(job.id);
+    }).catch((err) => { btn.disabled = false; toast(`⚠ ${esc(err.message)}`); });
   } else if (t.closest("[data-play]")) {
     const btn = t.closest("[data-play]");
     const video = document.createElement("video");

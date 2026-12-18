@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -61,7 +62,17 @@ class RenderedSegment:
 
 
 class RenderError(RuntimeError):
-    pass
+    """retryable: the failure may not happen again (CS2 crashed, didn't start, closed early), so
+    render() tries again. Missing tools, Steam not running or anti-cheat blocking HLAE are not."""
+
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+# Failed CS2 runs are tried again this many times, picking up from the segments already recorded.
+AUTO_RETRIES = int(os.environ.get("CS2HL_RETRIES", 2))
+RETRY_DELAY = 15  # seconds between a failed run and the next try, so CS2 and Steam settle
 
 
 def _natural_key(p: Path):
@@ -144,9 +155,9 @@ def _run(cmd: list[str], log: Log) -> None:
             game_error = game_error or bool(GAME_ERROR.match(line))
     code = proc.wait()
     if game_error:
-        raise RenderError(GAME_ERROR_HINT)
+        raise RenderError(GAME_ERROR_HINT, retryable=True)
     if code != 0:
-        raise RenderError(f"csdm exited with code {code} — see the log above.")
+        raise RenderError(f"csdm exited with code {code} — see the log above.", retryable=True)
 
 
 def _csdm() -> str:
@@ -206,12 +217,51 @@ def render_per_clip(demo_path, steamid, player_name, highlights, out_dir: Path,
     return out
 
 
-def render(demo_path, steamid, player_name, highlights, out_dir: Path,
-           settings: RenderSettings, log: Log) -> list[RenderedSegment]:
+Done = dict[tuple[str, int], Path]  # (highlight id, segment index) -> recorded file
+
+
+def fresh_dir(parent: Path, prefix: str) -> Path:
+    """parent/<prefix><n> for the first n not used yet, so a new attempt never mixes with an old one."""
+    n = 1
+    while (parent / f"{prefix}{n}").exists():
+        n += 1
+    return parent / f"{prefix}{n}"
+
+
+def _pending(highlights: list[Highlight], done: Done) -> list[Highlight]:
+    """The highlights that still have a segment to record."""
+    return [h for h in highlights if any((h.id, i) not in done for i in range(len(h.segments)))]
+
+
+def render(demo_path, steamid, player_name, highlights, out_dir: Path, settings: RenderSettings, log: Log,
+           done: Done | None = None, retries: int = AUTO_RETRIES, sleep=time.sleep) -> list[RenderedSegment]:
+    """Records every segment of highlights. done holds the segments already recorded (by an earlier
+    attempt; filled in as segments finish), which aren't recorded again. A retryable failure is
+    tried again up to retries times; a run that fails after recording some segments keeps them."""
+    done = {} if done is None else done
     mode = os.environ.get("CS2HL_RENDER_MODE", "hlae")
-    if mode == "hlae":
-        from .hlae import render_hlae  # hlae imports from this module
-        fn = render_hlae
-    else:
-        fn = render_per_clip if mode == "per-clip" else render_with_config
-    return fn(demo_path, steamid, player_name, highlights, out_dir, settings, log)
+    for attempt in range(retries + 1):
+        todo = _pending(highlights, done)
+        if not todo:
+            break
+        if attempt:
+            log(f"Trying again in {RETRY_DELAY} s (retry {attempt}/{retries})…")
+            sleep(RETRY_DELAY)
+        elif len(todo) < len(highlights):
+            log(f"{len(highlights) - len(todo)} clip(s) were recorded by an earlier attempt; recording the rest.")
+        log("Starting CS2. Don't use the game window while it records.")
+        try:
+            if mode == "hlae":
+                from .hlae import render_hlae  # hlae imports from this module
+                render_hlae(demo_path, steamid, player_name, todo, out_dir, settings, log, done)
+            else:  # CS Demo Manager modes record whole highlights, so these are recorded again in full
+                fn = render_per_clip if mode == "per-clip" else render_with_config
+                for seg in fn(demo_path, steamid, player_name, todo, fresh_dir(out_dir, "try"), settings, log):
+                    done[(seg.highlight_id, seg.index)] = seg.path
+        except RenderError as e:
+            if not e.retryable or attempt == retries:
+                raise
+            log(f"Recording failed: {e}")
+    if _pending(highlights, done):
+        raise RenderError("Some segments weren't recorded — see the log above.", retryable=True)
+    return [RenderedSegment(h.id, i, done[(h.id, i)]) for h in highlights for i in range(len(h.segments))]

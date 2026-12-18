@@ -91,6 +91,13 @@ Set `CS2HL_RENDER_MODE` before `run.bat` to pick how CS2 is driven:
 
 ## If recording fails
 
+When CS2 crashes, doesn't start or closes early, the app tries again by itself (twice by
+default; set `CS2HL_RETRIES` to change it) and keeps the clips already recorded, so only the rest
+are recorded again. If it still fails, a **Retry** button appears on the failed render; it also
+keeps what was recorded. If CS2 is open when a render starts, the app waits up to 2 minutes for
+you to close it. Anti-cheat blocking HLAE isn't retried automatically, because it needs a reboot:
+the log warns when the FACEIT or ESEA driver is running.
+
 - **"Loader could not create requested process" / Access denied**: anti-cheat is blocking HLAE.
   For FACEIT, choose *Disable driver* from its tray icon and reboot (turn it back on before
   playing FACEIT).
