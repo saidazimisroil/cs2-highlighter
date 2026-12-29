@@ -1,4 +1,5 @@
-"""A single background worker that records and compiles one video at a time (CS2 runs once)."""
+"""Background workers for render jobs. One records in CS2 (only one CS2 can run at a time), the other
+puts recorded clips together with FFmpeg, so the next job's recording starts while the last one compiles."""
 import json
 import queue
 import re
@@ -13,7 +14,7 @@ from .compile import ClipSpec, HookSpec, Talker, compile_video
 from .config import OUTPUT_DIR, RENDERS_DIR, TICKRATE
 from .highlights import Highlight, Segment, hook_window, title_for
 from .parser import MatchData, parse_voice_ticks
-from .render import RenderSettings, render
+from .render import RenderedSegment, RenderSettings, render
 from .voice import talk_spans, talkers_in
 
 MAX_LOG = 3000
@@ -31,7 +32,7 @@ class Job:
     mode: str = "best"  # highlights.MODES
     weapons: list[str] = field(default_factory=list)  # misses mode: the guns picked (empty = all)
     hook_id: str = ""  # the highlight whose moment opens the video in slow motion; "" = no hook
-    status: str = "queued"  # queued | recording | compiling | done | error
+    status: str = "queued"  # queued | recording | recorded (waits to compile) | compiling | done | error
     log: list[str] = field(default_factory=list)
     output: str | None = None
     error: str | None = None
@@ -40,6 +41,7 @@ class Job:
     attempts: int = 0  # runs of this job: 1, plus one per Retry
     # segments recorded so far, (highlight id, segment index) -> file; a Retry records only the rest
     recorded: dict[tuple[str, int], Path] = field(default_factory=dict)
+    segments: list[RenderedSegment] | None = None  # every segment, once recording has finished
 
     def add_log(self, line: str) -> None:
         self.log.append(line)
@@ -87,13 +89,15 @@ def _safe(name: str) -> str:
 class JobManager:
     def __init__(self):
         self.jobs: dict[str, Job] = {}
-        self._queue: queue.Queue[Job] = queue.Queue()
-        threading.Thread(target=self._worker, daemon=True).start()
+        self._record_queue: queue.Queue[Job] = queue.Queue()
+        self._compile_queue: queue.Queue[Job] = queue.Queue()
+        threading.Thread(target=self._record_worker, daemon=True).start()
+        threading.Thread(target=self._compile_worker, daemon=True).start()
 
     def submit(self, **kwargs) -> Job:
-        job = Job(id=uuid.uuid4().hex[:10], **kwargs)
+        job = Job(id=uuid.uuid4().hex[:10], attempts=1, **kwargs)
         self.jobs[job.id] = job
-        self._queue.put(job)
+        self._record_queue.put(job)
         return job
 
     def retry(self, job_id: str) -> Job:
@@ -102,37 +106,61 @@ class JobManager:
         job = self.jobs[job_id]
         if job.status != "error":
             raise ValueError("Only a failed render can be retried.")
-        job.status, job.error, job.finished = "queued", None, None
+        job.error, job.finished = None, None
+        job.attempts += 1
         job.add_log("")
-        job.add_log(f"—— Retry ({len(job.recorded)} segment(s) already recorded) ——")
-        self._queue.put(job)
+        if job.segments is not None:
+            job.status = "recorded"
+            job.add_log("—— Retry: everything is recorded, putting the video together again ——")
+            self._compile_queue.put(job)
+        else:
+            job.status = "queued"
+            job.add_log(f"—— Retry ({len(job.recorded)} segment(s) already recorded) ——")
+            self._record_queue.put(job)
         return job
 
-    def _worker(self) -> None:
-        while True:
-            job = self._queue.get()
-            job.attempts += 1
-            try:
-                self._run(job)
-                job.status = "done"
-            except Exception as e:  # report every failure in the UI
-                job.status = "error"
-                job.error = str(e)
-                job.add_log("ERROR: " + str(e))
-                job.add_log(traceback.format_exc())
-            finally:
-                job.finished = time.time()
+    @staticmethod
+    def _fail(job: Job, e: Exception) -> None:
+        job.status = "error"
+        job.error = str(e)
+        job.add_log("ERROR: " + str(e))
+        job.add_log(traceback.format_exc())
+        job.finished = time.time()
 
-    def _run(self, job: Job) -> None:
+    def _record_worker(self) -> None:
+        while True:
+            job = self._record_queue.get()
+            try:
+                job.status = "recording"
+                job.segments = self._record(job)
+            except Exception as e:  # report every failure in the UI
+                self._fail(job, e)
+                continue
+            job.status = "recorded"
+            job.add_log("Recording finished; CS2 is free for the next video.")
+            self._compile_queue.put(job)
+
+    def _compile_worker(self) -> None:
+        while True:
+            job = self._compile_queue.get()
+            try:
+                job.status = "compiling"
+                self._compile(job)
+                job.status = "done"
+                job.finished = time.time()
+            except Exception as e:
+                self._fail(job, e)
+
+    @staticmethod
+    def _record(job: Job) -> list[RenderedSegment]:
+        return render(job.demo_path, job.steamid, job.player_name, job.highlights,
+                      RENDERS_DIR / job.id / "raw", job.settings, job.add_log, done=job.recorded)
+
+    def _compile(self, job: Job) -> None:
         work = RENDERS_DIR / job.id
         s = job.settings
-        job.status = "recording"
-        segments = render(job.demo_path, job.steamid, job.player_name, job.highlights,
-                          work / "raw", s, job.add_log, done=job.recorded)
-
-        job.status = "compiling"
         by_highlight: dict[str, list[Path]] = {}
-        for seg in sorted(segments, key=lambda r: r.index):
+        for seg in sorted(job.segments, key=lambda r: r.index):
             by_highlight.setdefault(seg.highlight_id, []).append(seg.path)
         spans = self._voice_spans(job) if s.voice else []
         clips = [ClipSpec(h.label, by_highlight[h.id], [_caption(seg) for seg in h.segments],

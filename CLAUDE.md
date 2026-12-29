@@ -70,7 +70,10 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
   The crosshair is too (`hlae.crosshair_cvars`): the player's own via `cl_show_observer_crosshair 2`,
   else a visible static fallback, since the profile's Steam Cloud crosshair is tiny.
-- **jobs.py**: one worker thread with a queue, because only one CS2 instance can run at a time.
+- **jobs.py**: two worker threads, each with a queue. The record worker runs CS2 one job at a time,
+  because only one CS2 instance can run at a time. It then hands the job (status `recorded`, with
+  `Job.segments`) to the compile worker, so the next job records while FFmpeg joins the previous
+  one. A Retry of a job that failed while compiling goes straight back to the compile queue.
   Exceptions become `job.error`, and the traceback goes into the job log shown in the UI.
 - **main.py**: FastAPI plus the static frontend. Demos registered by path or upload are stored in
   `data/demos/index.json` and keyed by a random id.

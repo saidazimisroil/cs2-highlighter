@@ -216,7 +216,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 .badge { font-size: 12px; padding: 2px 9px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
 .badge.done { color: var(--ok); }
 .badge.error { color: var(--err); }
-.badge.recording, .badge.compiling, .badge.queued { color: var(--accent); }
+.badge.recording, .badge.recorded, .badge.compiling, .badge.queued { color: var(--accent); }
 .job pre {
   max-height: 220px; overflow: auto; background: var(--bg); padding: 10px; border-radius: 6px;
   font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 10px 0 0;

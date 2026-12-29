@@ -566,8 +566,8 @@ async function render() {
 
 // ---- videos view ----------------------------------------------------------------------------
 const STATUS_TEXT = {
-  queued: "Waiting for the previous video", recording: "Recording in CS2…",
-  compiling: "Putting the video together…", done: "Done", error: "Failed",
+  queued: "Waiting for CS2 to be free", recording: "Recording in CS2…",
+  recorded: "Recorded, waiting to be put together", compiling: "Putting the video together…", done: "Done", error: "Failed",
 };
 const MODE_TITLE = { best: "Highlights", knife: "Knife kills", misses: "Missed shots", awp_miss: "AWP misses", deaths: "Deaths" };
 

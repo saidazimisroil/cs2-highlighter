@@ -101,32 +101,93 @@ def test_empty_videos_are_never_complete(tmp_path):
     assert complete_segments(tmp_path, 2, crashed=False) == [2]
 
 
+def wait_finished(job):
+    deadline = time.time() + 5
+    while job.finished is None:
+        assert time.time() < deadline
+        time.sleep(0.01)
+
+
 def test_failed_job_can_be_retried_and_keeps_its_recordings(monkeypatch):
     runs = []
-    finished = threading.Event()
 
-    def fake_run(self, job):
+    def fake_record(job):
         runs.append(dict(job.recorded))
         job.recorded[("a", 0)] = Path("a.mp4")
-        finished.set()
         if len(runs) == 1:
             raise RenderError("CS2 crashed")
+        return []
 
-    monkeypatch.setattr(jobs_mod.JobManager, "_run", fake_run)
+    monkeypatch.setattr(jobs_mod.JobManager, "_record", staticmethod(fake_record))
+    monkeypatch.setattr(jobs_mod.JobManager, "_compile", lambda self, job: None)
     manager = jobs_mod.JobManager()
     job = manager.submit(demo_path="match.dem", match=SimpleNamespace(map_name="de_mirage"), steamid="1", player_name="me",
                          highlights=[hl("a")], settings=RenderSettings())
-    assert finished.wait(5)
-    while job.finished is None:
-        time.sleep(0.01)
+    wait_finished(job)
     assert job.status == "error" and job.to_dict()["retryable"]
 
-    finished.clear()
     manager.retry(job.id)
-    assert finished.wait(5)
-    while job.finished is None:
-        time.sleep(0.01)
+    wait_finished(job)
     assert job.status == "done" and job.attempts == 2
     assert runs[1] == {("a", 0): Path("a.mp4")}
     with pytest.raises(ValueError):
         manager.retry(job.id)
+
+
+def test_next_job_records_while_the_last_one_compiles(monkeypatch):
+    """CS2 is free once a job's recording ends, so the next job starts recording during the compile."""
+    release_compile = threading.Event()
+    second_recording = threading.Event()
+    first_compiling = threading.Event()
+    order = []
+
+    def fake_record(job):
+        order.append(("record", job.player_name))
+        if job.player_name == "second":
+            assert first_compiling.wait(5)
+            second_recording.set()
+        return []
+
+    def fake_compile(self, job):
+        order.append(("compile", job.player_name))
+        first_compiling.set()
+        assert release_compile.wait(5)
+
+    monkeypatch.setattr(jobs_mod.JobManager, "_record", staticmethod(fake_record))
+    monkeypatch.setattr(jobs_mod.JobManager, "_compile", fake_compile)
+    manager = jobs_mod.JobManager()
+    kw = dict(demo_path="match.dem", match=SimpleNamespace(map_name="de_mirage"), steamid="1",
+              highlights=[hl("a")], settings=RenderSettings())
+    first = manager.submit(player_name="first", **kw)
+    second = manager.submit(player_name="second", **kw)
+    assert second_recording.wait(5)  # while the first is still compiling
+    assert first.status == "compiling"
+    release_compile.set()
+    wait_finished(first)
+    wait_finished(second)
+    assert first.status == second.status == "done"
+    assert order.index(("record", "second")) < order.index(("compile", "second"))
+
+
+def test_a_job_that_failed_compiling_is_not_recorded_again(monkeypatch):
+    records, compiles = [], []
+
+    def fake_record(job):
+        records.append(job.id)
+        return []
+
+    def fake_compile(self, job):
+        compiles.append(job.id)
+        if len(compiles) == 1:
+            raise RuntimeError("ffmpeg failed")
+
+    monkeypatch.setattr(jobs_mod.JobManager, "_record", staticmethod(fake_record))
+    monkeypatch.setattr(jobs_mod.JobManager, "_compile", fake_compile)
+    manager = jobs_mod.JobManager()
+    job = manager.submit(demo_path="match.dem", match=SimpleNamespace(map_name="de_mirage"), steamid="1", player_name="me",
+                         highlights=[hl("a")], settings=RenderSettings())
+    wait_finished(job)
+    assert job.status == "error"
+    manager.retry(job.id)
+    wait_finished(job)
+    assert job.status == "done" and len(records) == 1 and len(compiles) == 2
