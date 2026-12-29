@@ -31,7 +31,10 @@ live only in memory, so restart the server to pick up code changes. A restart dr
 
 - **parser.py**: demoparser2 → `MatchData` (players, rounds with per-round alive rosters,
   deaths). Rounds count from the *last* match-start event, because FACEIT/ESEA demos have knife
-  rounds and warmup first.
+  rounds and warmup first. `find_knife_round` picks the knife round out of what comes before (the last
+  finished non-warmup round with only knife kills) into `MatchData.knife_round` / `knife_deaths`. They
+  stay out of `rounds` / `deaths` so that the score, K–D and round numbers don't change; its number is
+  `KNIFE_ROUND` (0, so highlight id `r0`), and only the `best` and `knife` modes use it.
 - **highlights.py**: pure functions, no I/O, which the tests exercise directly by building
   `Round`/`Death` objects by hand. The scoring constants at the top are the tuning knobs. Each
   selected round becomes one uncut `Segment` (pre-roll before the first kill → post-roll after

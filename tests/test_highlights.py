@@ -5,7 +5,7 @@ from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL
                             VICTIM_MIN_S, VICTIM_POST_S, VICTIM_PRE_S, Highlight, Options, Segment,
                             add_victim_views, detect_highlights, find_clutch, hook_window, miss_weapons,
                             pick_hook, score_round, title_for)
-from app.parser import CT, T, Death, MatchData, Player, Round, Shot
+from app.parser import CT, KNIFE_ROUND, T, Death, MatchData, Player, Round, Shot, find_knife_round
 
 ME = "me"
 MATES = ["m1", "m2", "m3", "m4"]
@@ -227,6 +227,71 @@ def test_knife_mode_keeps_only_knife_kills():
 def test_knife_mode_single_kill_label():
     hs = detect_highlights(two_rounds([kill(10600, "e2", weapon="knife")]), ME, Options(), mode="knife")
     assert hs[0].label == "ROUND 1 · KNIFE KILL"
+
+
+# ---- the knife round before the match ----------------------------------------------------------------
+
+def with_knife_round(knife_deaths, deaths=()):
+    match = two_rounds(deaths)
+    match.knife_round = make_round(number=KNIFE_ROUND, start=1280, end=3000)
+    match.knife_deaths = [kill(t, v, round=KNIFE_ROUND, weapon="knife_karambit", **kw) for t, v, kw in knife_deaths]
+    return match
+
+
+def test_knife_round_is_a_highlight_without_the_knife_bonus():
+    match = with_knife_round([(2000, "e1", {}), (2500, "e2", {}), (2900, "e3", {})], [kill(10500, "e1")])
+    hs = detect_highlights(match, ME, Options(mvp_s=0))
+    assert [h.id for h in hs] == ["r0", "r1"]
+    assert hs[0].label == "KNIFE ROUND · 3K" and hs[0].selected
+    assert hs[0].score == 3 + 2  # 3 kills + the 3K bonus
+    assert (hs[0].segments[0].start_tick, hs[0].segments[0].end_tick) == (2000 - 4 * S, 2900 + 2 * S)
+
+
+def test_knife_round_single_kill_label_and_until_round_end():
+    match = with_knife_round([(2000, "e1", {})])
+    h = detect_highlights(match, ME, Options(post_s=0, mvp_s=0), until_round_end={"r0"})[0]
+    assert h.label == "KNIFE ROUND · 1 KILL"
+    assert h.segments[0].end_tick == 3000
+
+
+def test_knife_mode_includes_the_knife_round():
+    match = with_knife_round([(2000, "e1", {}), (2500, "e2", {})], [kill(20600, "e2", round=2, weapon="knife")])
+    hs = detect_highlights(match, ME, Options(), mode="knife")
+    assert [h.label for h in hs] == ["KNIFE ROUND · 2 KNIFE KILLS", "ROUND 2 · KNIFE KILL"]
+
+
+def test_knife_round_stays_out_of_the_match_stats():
+    match = with_knife_round([(2000, "e1", {}), (2500, ME, {"attacker": "e2"})])
+    assert match.kd_for(ME) == (0, 0)
+    assert match.score_for(ME) == (2, 0)
+    assert detect_highlights(match, ME, Options(), mode="deaths") == []
+    assert match.roster_of(KNIFE_ROUND)[ME] == T and match.roster_of(2)[ME] == T and match.roster_of(9) == {}
+
+
+# ticks as in a FACEIT demo: knife round 1280-2984, warmup from 3124, match from 5957
+FACEIT = dict(freeze_ends=[1280, 5957], round_starts=[1, 3124, 4179, 4261], round_ends=[(1, ""), (2984, "CT")],
+              match_start=5957)
+
+
+def test_find_knife_round():
+    knives = [kill(2265, "e1", weapon="knife_t"), kill(2400, "e2", attacker="", weapon="world"),
+              kill(2984, "e3", weapon="bayonet")]
+    rnd, deaths = find_knife_round(**FACEIT, deaths=[*knives, kill(4104, "m1", weapon="usp_silencer")])
+    assert (rnd.number, rnd.start_tick, rnd.end_tick, rnd.limit_tick, rnd.winner) == (0, 1280, 2984, 3124, CT)
+    assert deaths == knives
+
+
+@pytest.mark.parametrize("deaths", [
+    [],
+    [kill(2265, "e1", weapon="knife"), kill(2300, "e2", weapon="ak47")],  # a normal round with a knife kill
+    [kill(2265, "e1", attacker="", weapon="world")],
+])
+def test_no_knife_round_without_only_knife_kills(deaths):
+    assert find_knife_round(**FACEIT, deaths=deaths) is None
+
+
+def test_no_knife_round_when_the_match_starts_right_away():
+    assert find_knife_round([1761], [65], [(5000, "T")], [kill(4000, "e1", weapon="knife")], 1761) is None
 
 
 def test_awp_misses_grouped_per_round_and_hits_ignored():

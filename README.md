@@ -38,6 +38,8 @@ opens http://127.0.0.1:8765.
 3. Pick a tab: *Best rounds* (best are pre-picked), *Knife kills*, *Missed shots* or *Deaths* (each
    death from the player's view, then replayed from the killer's; CS2 starts twice for this one,
    since the demo can only play forward in one run).
+   - *Best rounds* and *Knife kills* also list the **knife round** that FACEIT and xPlay matches
+     start with, if the player got a kill in it. It isn't counted in the score, K–D or round numbers.
    - *Missed shots*: pick the guns in the chip row (snipers are pre-picked when the player used
      one). A burst — a spray, a double tap — counts as one miss when none of its bullets hit, and
      misses a few seconds apart share a clip.
@@ -69,6 +71,7 @@ graphics, it just takes longer than real time. 720p is the default for that reas
 Per round, for the chosen player: 1 point per kill; +0.3 headshot, +0.8 wallbang, +0.6 through
 smoke, +0.8 while flashed, +0.8 airborne, +1.0 noscope, +1.5 knife/zeus; +2 / +4 / +7 for a
 3K / 4K / ace; +2 / +4 / +6 / +9 for a won 1v2 / 1v3 / 1v4 / 1v5; +1 for two kills within 2 s.
+Kills in the knife round don't get the +1.5, since everyone has only a knife there.
 Rounds scoring 3+ or with a special kill qualify; the top 8 are pre-selected. Each round is one
 uncut clip from before the first kill to after the last, so a slow ace or clutch keeps the
 walking in between. Tune the numbers at the top of `app/highlights.py`.

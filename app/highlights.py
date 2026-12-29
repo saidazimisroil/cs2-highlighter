@@ -6,7 +6,7 @@ Run as a script to print the highlights of a demo:
 from dataclasses import dataclass, field
 
 from .config import TICKRATE
-from .parser import CT, T, Death, MatchData, Round, Shot
+from .parser import CT, KNIFE_ROUND, T, Death, MatchData, Round, Shot, is_knife
 
 POINTS_KILL = 1.0
 POINTS_SPECIAL = {"headshot": 0.3, "wallbang": 0.8, "smoke": 0.6, "blind": 0.8, "airborne": 0.8, "noscope": 1.0}
@@ -120,7 +120,11 @@ class Options:
 
 
 def is_melee(weapon: str) -> bool:
-    return weapon.startswith("knife") or weapon == "bayonet" or weapon == "taser"
+    return is_knife(weapon) or weapon == "taser"
+
+
+def round_name(rnd: Round) -> str:
+    return "KNIFE ROUND" if rnd.number == KNIFE_ROUND else f"ROUND {rnd.number}"
 
 
 def kill_points(k: Death) -> float:
@@ -268,13 +272,14 @@ def score_round(deaths: list[Death], rnd: Round, steamid: str, opts: Options,
     if not kills:
         return None
 
+    knife_round = rnd.number == KNIFE_ROUND
     score = POINTS_KILL * len(kills)
     specials: list[str] = []
     for k in kills:
         for flag, pts in POINTS_SPECIAL.items():
             if getattr(k, flag):
                 score += pts
-        if is_melee(k.weapon):
+        if is_melee(k.weapon) and not knife_round:  # there, every kill is a knife kill
             score += POINTS_MELEE
     for flag, tag in SPECIAL_TAGS:
         if any(getattr(k, flag) for k in kills):
@@ -295,15 +300,17 @@ def score_round(deaths: list[Death], rnd: Round, steamid: str, opts: Options,
         won_clutch = clutch[1]
         score += POINTS_CLUTCH.get(min(won_clutch, 5), 0.0)
 
-    parts = [f"ROUND {rnd.number}"]
+    parts = [round_name(rnd)]
     if won_clutch:
         parts.append(f"1v{won_clutch} CLUTCH")
     if n >= 2:
         hs = sum(k.headshot for k in kills)
         mk = "ACE" if n >= 5 else f"{n}K"
         parts.append(f"{mk} ({hs} HS)" if hs else mk)
-    parts.extend(specials[:2])
-    if len(parts) == 1:
+    parts.extend([s for s in specials if not (knife_round and s == "KNIFE")][:2])
+    if len(parts) == 1 and knife_round:
+        parts.append("1 KILL")
+    elif len(parts) == 1:
         parts.append(f"{kills[0].weapon.upper()} KILL" + (" (HS)" if kills[0].headshot else ""))
 
     death_tick, until_death, anchor = _run_on(round_deaths, rnd, steamid, until_death, until_round_end)
@@ -328,20 +335,26 @@ def _count(n: int, one: str, many: str) -> str:
     return one if n == 1 else f"{n} {many}"
 
 
+def _rounds(match: MatchData) -> list[tuple[Round, list[Death]]]:
+    """The rounds to look for kills in, each with the deaths to search: the knife round, then the match."""
+    knife = [(match.knife_round, match.knife_deaths)] if match.knife_round else []
+    return knife + [(r, match.deaths) for r in match.rounds]
+
+
 def detect_knife(match: MatchData, steamid: str, opts: Options, until_death=frozenset(),
                  until_round_end=frozenset()) -> list[Highlight]:
     """One clip per round in which the player got knife kills (the zeus doesn't count)."""
     out = []
-    for rnd in match.rounds:
-        round_deaths = [d for d in match.deaths if d.round == rnd.number]
-        kills = [k for k in player_kills(round_deaths, rnd, steamid) if is_melee(k.weapon) and k.weapon != "taser"]
+    for rnd, deaths in _rounds(match):
+        round_deaths = [d for d in deaths if d.round == rnd.number]
+        kills = [k for k in player_kills(round_deaths, rnd, steamid) if is_knife(k.weapon)]
         if not kills:
             continue
         hid = f"r{rnd.number}"
         death_tick, ud, anchor = _run_on(round_deaths, rnd, steamid, hid in until_death, hid in until_round_end)
         out.append(Highlight(
             id=hid, round=rnd.number, kills=kills, score=float(len(kills)),
-            label=f"ROUND {rnd.number} · {_count(len(kills), 'KNIFE KILL', 'KNIFE KILLS')}",
+            label=f"{round_name(rnd)} · {_count(len(kills), 'KNIFE KILL', 'KNIFE KILLS')}",
             tags=["KNIFE"], clutch=None, segments=[_segment([k.tick for k in kills], rnd, None, opts, anchor)],
             selected=True, death_tick=death_tick, until_death=ud, until_round_end=hid in until_round_end,
             moment_tick=best_kill_tick(kills),
@@ -452,8 +465,9 @@ def detect_highlights(match: MatchData, steamid: str, opts: Options | None = Non
                       weapons: set[str] | frozenset = frozenset()) -> list[Highlight]:
     """Clips for the given mode, in match order. mode "best": every round where the player got a kill;
     the best ones have selected=True. "knife" / "misses" / "deaths": every knife-kill round / missed
-    shot (with the given guns, or all) / death, all selected. until_death / until_round_end are highlight
-    ids ("r3") whose clips should run on longer."""
+    shot (with the given guns, or all) / death, all selected. "best" and "knife" include the knife round
+    before the match ("r0"). until_death / until_round_end are highlight ids ("r3") whose clips should
+    run on longer."""
     opts = opts or Options()
     if mode not in MODES:
         raise ValueError(f"Unknown mode {mode!r}")
@@ -463,8 +477,8 @@ def detect_highlights(match: MatchData, steamid: str, opts: Options | None = Non
         return detect_misses(match, steamid, opts, until_death, until_round_end, weapons)
     if mode == "deaths":
         return detect_deaths(match, steamid, opts)
-    candidates = [h for r in match.rounds
-                  if (h := score_round(match.deaths, r, steamid, opts,
+    candidates = [h for r, deaths in _rounds(match)
+                  if (h := score_round(deaths, r, steamid, opts,
                                        f"r{r.number}" in until_death, f"r{r.number}" in until_round_end))]
     qualifying = [h for h in candidates if h.score >= opts.min_score or h.tags]
     for h in sorted(qualifying, key=lambda h: -h.score)[: opts.max_clips]:

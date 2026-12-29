@@ -1,6 +1,6 @@
 """Turns a CS2 .dem file into plain match data (players, rounds, deaths) using demoparser2."""
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +9,7 @@ from demoparser2 import DemoParser
 T, CT = 2, 3
 END_MARGIN = 64  # ticks (1 s) kept free at the end of the demo
 NOT_GUNS = ("knife", "bayonet", "grenade", "flashbang", "molotov", "decoy", "c4", "taser")  # weapon_fire names
+KNIFE_ROUND = 0  # Round.number of the knife round; the match's rounds count from 1
 HIT_WINDOW = 2  # ticks after a shot in which its player_hurt may land
 _WINNER = {"T": T, "TERRORIST": T, "2": T, "CT": CT, "3": CT}
 
@@ -64,9 +65,18 @@ class MatchData:
     deaths: list[Death]
     demo_version: int | None = None  # CS2 version the demo was recorded on, e.g. 14193
     shots: list[Shot] = field(default_factory=list)  # gun shots (is_gun), in tick order
+    # The knife round for sides (FACEIT, xPlay), numbered KNIFE_ROUND. Kept apart from rounds and deaths
+    # because it isn't part of the match: it doesn't count for the score, K-D or round numbers.
+    knife_round: Round | None = None
+    knife_deaths: list[Death] = field(default_factory=list)
 
     def player(self, steamid: str) -> Player | None:
         return next((p for p in self.players if p.steamid == steamid), None)
+
+    def roster_of(self, number: int) -> dict[str, int]:
+        """steamid -> team in the given round (KNIFE_ROUND for the knife round); {} if there's no such round."""
+        rounds = [*self.rounds, self.knife_round] if self.knife_round else self.rounds
+        return next((r.roster for r in rounds if r.number == number), {})
 
     def score_for(self, steamid: str) -> tuple[int, int]:
         """(rounds won, rounds lost) from this player's side of the match."""
@@ -135,6 +145,48 @@ def _last_tick(parser: DemoParser) -> int:
 
 def is_gun(weapon: str) -> bool:
     return weapon.startswith("weapon_") and not any(w in weapon for w in NOT_GUNS)
+
+
+def is_knife(weapon: str) -> bool:
+    """player_death weapon names: "knife", "knife_t", "knife_karambit", "bayonet"…"""
+    return weapon.startswith("knife") or weapon == "bayonet"
+
+
+def _death(r, number: int) -> Death:
+    """A player_death row as a Death in the given round."""
+    return Death(
+        tick=int(r.tick),
+        round=number,
+        attacker=_sid(getattr(r, "attacker_steamid", None)),
+        attacker_name=_str(getattr(r, "attacker_name", "")),
+        victim=_sid(getattr(r, "user_steamid", None)),
+        victim_name=_str(getattr(r, "user_name", "")),
+        weapon=_str(getattr(r, "weapon", "")),
+        headshot=_bool(getattr(r, "headshot", False)),
+        wallbang=int(getattr(r, "penetrated", 0) or 0) > 0,
+        noscope=_bool(getattr(r, "noscope", False)),
+        smoke=_bool(getattr(r, "thrusmoke", False)),
+        blind=_bool(getattr(r, "attackerblind", False)),
+        airborne=_bool(getattr(r, "attackerinair", False)),
+    )
+
+
+def find_knife_round(freeze_ends: list[int], round_starts: list[int], round_ends: list[tuple[int, str]],
+                     deaths: list[Death], match_start: int) -> tuple[Round, list[Death]] | None:
+    """The knife round played for sides before the match, with its deaths, or None. It's the last round
+    before match_start that was played to its end with knife kills and nothing else (falls aside), which
+    leaves out warmup. freeze_ends are those outside warmup; every list is in tick order."""
+    for start in reversed([t for t in freeze_ends if t < match_start]):
+        end, winner = next(((t, w) for t, w in round_ends if start < t < match_start), (None, None))
+        if end is None:
+            continue
+        died = [d for d in deaths if start < d.tick <= end]
+        kills = [d for d in died if d.attacker and d.weapon != "world"]
+        if kills and all(is_knife(d.weapon) for d in kills):
+            # the warmup or restart after it begins with a round_start
+            limit = next((t for t in round_starts if t > end), match_start)
+            return Round(KNIFE_ROUND, start, end, min(limit, match_start), _WINNER.get(winner)), died
+    return None
 
 
 def _parse_shots(parser: DemoParser, starts: list[int]) -> list[Shot]:
@@ -213,8 +265,9 @@ def parse_demo(path: str | Path) -> MatchData:
     match_start = _match_start_tick(parser, events)
 
     freeze = parser.parse_event("round_freeze_end", other=["is_warmup_period"])
-    freeze = freeze[(freeze["tick"] >= match_start) & (~freeze["is_warmup_period"].fillna(False).astype(bool))]
-    starts = sorted(set(int(t) for t in freeze["tick"]))
+    freeze = freeze[~freeze["is_warmup_period"].fillna(False).astype(bool)]
+    freeze_ends = sorted(set(int(t) for t in freeze["tick"]))
+    starts = [t for t in freeze_ends if t >= match_start]
 
     # round_end is not always in list_game_events() but parses fine
     try:
@@ -226,12 +279,26 @@ def parse_demo(path: str | Path) -> MatchData:
     deaths_df = parser.parse_event("player_death")
     last_tick = _last_tick(parser) or (int(deaths_df["tick"].max()) if len(deaths_df) else 0)
 
-    rosters: dict[int, dict[str, int]] = {t: {} for t in starts}
-    if starts:
-        alive = parser.parse_ticks(["is_alive", "team_num"], ticks=starts)
+    all_deaths = sorted((_death(r, KNIFE_ROUND) for r in deaths_df.itertuples()), key=lambda d: d.tick)
+
+    # like round_end, round_start parses even when list_game_events() leaves it out
+    try:
+        round_starts = sorted(int(t) for t in parser.parse_event("round_start")["tick"])
+    except Exception:
+        round_starts = []
+    knife_round, knife_deaths = find_knife_round(freeze_ends, round_starts, end_rows, all_deaths,
+                                                 match_start) or (None, [])
+
+    roster_ticks = ([knife_round.start_tick] if knife_round else []) + starts
+    rosters: dict[int, dict[str, int]] = {t: {} for t in roster_ticks}
+    if roster_ticks:
+        alive = parser.parse_ticks(["is_alive", "team_num"], ticks=roster_ticks)
         for r in alive.itertuples():
             if _bool(r.is_alive) and int(r.team_num) in (T, CT):
                 rosters.setdefault(int(r.tick), {})[_sid(r.steamid)] = int(r.team_num)
+
+    if knife_round:
+        knife_round.roster = rosters[knife_round.start_tick]
 
     rounds: list[Round] = []
     for i, start in enumerate(starts):
@@ -247,27 +314,10 @@ def parse_demo(path: str | Path) -> MatchData:
         rounds.append(Round(i + 1, start, end_tick, limit, winner, rosters.get(start, {})))
 
     deaths: list[Death] = []
-    for r in deaths_df.itertuples():
-        tick = int(r.tick)
-        idx = bisect_right(starts, tick) - 1
-        if idx < 0:
-            continue  # before the real match (warmup, knife round)
-        deaths.append(Death(
-            tick=tick,
-            round=idx + 1,
-            attacker=_sid(getattr(r, "attacker_steamid", None)),
-            attacker_name=_str(getattr(r, "attacker_name", "")),
-            victim=_sid(getattr(r, "user_steamid", None)),
-            victim_name=_str(getattr(r, "user_name", "")),
-            weapon=_str(getattr(r, "weapon", "")),
-            headshot=_bool(getattr(r, "headshot", False)),
-            wallbang=int(getattr(r, "penetrated", 0) or 0) > 0,
-            noscope=_bool(getattr(r, "noscope", False)),
-            smoke=_bool(getattr(r, "thrusmoke", False)),
-            blind=_bool(getattr(r, "attackerblind", False)),
-            airborne=_bool(getattr(r, "attackerinair", False)),
-        ))
-    deaths.sort(key=lambda d: d.tick)
+    for d in all_deaths:
+        idx = bisect_right(starts, d.tick) - 1
+        if idx >= 0:  # not before the real match (warmup, knife round)
+            deaths.append(replace(d, round=idx + 1))
 
     players = []
     for r in parser.parse_player_info().itertuples():
@@ -278,4 +328,5 @@ def parse_demo(path: str | Path) -> MatchData:
 
     version = str(header.get("patch_version", ""))
     return MatchData(header.get("map_name", "unknown"), players, rounds, deaths,
-                     int(version) if version.isdigit() else None, _parse_shots(parser, starts))
+                     int(version) if version.isdigit() else None, _parse_shots(parser, starts),
+                     knife_round, knife_deaths)

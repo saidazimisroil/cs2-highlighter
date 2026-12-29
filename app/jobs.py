@@ -206,8 +206,7 @@ class JobManager:
 
     @staticmethod
     def _talkers(job: Job, h: Highlight, seg: Segment, spans) -> list[Talker]:
-        rounds = job.match.rounds
-        roster = rounds[h.round - 1].roster if 0 < h.round <= len(rounds) else {}
+        roster = job.match.roster_of(h.round)
         out = []
         for sid, times in talkers_in(spans, seg.start_tick, seg.end_tick):
             p = job.match.player(sid)
