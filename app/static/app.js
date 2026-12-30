@@ -2,6 +2,7 @@
 //   #/demos                         demo library (add, search, remove)
 //   #/demo/<id>[/<steamid>/<mode>]  pick a player and a mode, choose clips, render
 //   #/videos                        renders in progress + finished videos in data/output
+//   #/storage                       disk space used; clean up the files renders leave behind
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view");
@@ -16,7 +17,8 @@ const postJSON = (path, body) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("s") ? "es" : "s"}`;
-const size = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.round(b / 2 ** 20)} MB`);
+const size = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB`
+  : b >= 2 ** 20 || !b ? `${Math.round(b / 2 ** 20)} MB` : `${Math.ceil(b / 1024)} KB`);
 function ago(t) {
   const s = Date.now() / 1000 - t;
   if (s < 90) return "just now";
@@ -54,6 +56,7 @@ const ICON = {
 
 const state = {
   demos: [], videos: [], jobs: new Map(), polling: new Set(),
+  storage: null, // GET /api/storage
   demo: null, // the open demo (GET /api/demos/<id>)
   steamid: null, mode: "best", weapons: new Set(), weaponList: [], counts: {},
   kinds: new Set(), kindList: [], // utility mode: the kinds of grenade picked (none = all) and thrown
@@ -103,6 +106,8 @@ function renderSidebar() {
   const nv = $("#nav-videos");
   nv.textContent = live ? `${live} rendering` : state.videos.length || "";
   nv.classList.toggle("live", !!live);
+  const freeable = state.storage?.renders.freeable || 0;
+  $("#nav-storage").textContent = freeable >= 2 ** 20 ? size(freeable) : "";
   const byId = new Map(state.demos.map((d) => [d.id, d]));
   const recent = recentDemos().map(([id, t]) => [byId.get(id), t]).filter(([d]) => d && d.exists).slice(0, 5);
   $("#recent").innerHTML = recent.length
@@ -133,6 +138,7 @@ function route() {
   $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (page === "demo" ? "demos" : page)));
   if (page === "demo" && args[0]) showDemo(args[0], args[1], args[2], token);
   else if (page === "videos") showVideos();
+  else if (page === "storage") showStorage();
   else showDemos();
   renderSidebar();
 }
@@ -675,9 +681,116 @@ function renderLibrary() {
       <div class="video-info">
         <div class="row"><b>${esc(v.player)}</b><span class="src">${esc(title)}</span></div>
         <div class="row"><span class="muted small">${ago(v.mtime)} · ${size(v.size)}${v.clips ? ` · ${plural(v.clips.length, "clip")}` : ""}</span>
-          <a class="dl" href="${esc(src)}" download>Download</a></div>
+          <span class="acts"><a class="dl" href="${esc(src)}" download>Download</a>
+            <button class="link del" data-del-video="${esc(v.name)}">Delete</button></span></div>
       </div></article>`;
   }).join("") : `<div class="empty" style="grid-column:1/-1">No videos yet. Open a demo, pick a player and render one.</div>`;
+}
+
+async function deleteVideo(btn) {
+  const v = state.videos.find((x) => x.name === btn.dataset.delVideo);
+  if (!v || !confirm(`Delete this video (${size(v.size)})?\n\n${v.name}\n\nThis can't be undone.`)) return;
+  // while it plays, the server holds the file open and Windows won't delete it: stop it first
+  const playing = $("video", btn.closest(".video-card"));
+  if (playing) { playing.pause(); playing.removeAttribute("src"); playing.load(); }
+  await api(`/api/videos/${encodeURIComponent(v.name)}`, { method: "DELETE" });
+  await loadVideos();
+  renderLibrary();
+}
+
+// ---- storage view ---------------------------------------------------------------------------
+// what a data/renders folder is, by the server's state for it: [label, tooltip]
+const RENDER_STATE = {
+  active: ["In use", "This render is queued or running"],
+  failed: ["Kept for Retry", "This render failed. With these files, Retry doesn't record again what CS2 already recorded"],
+  done: ["Video finished", "The video is made, so these files aren't needed"],
+  no_video: ["No video", "Left by a render that failed or was stopped, or whose video was deleted"],
+};
+
+async function loadStorage() {
+  state.storage = await api("/api/storage");
+  renderSidebar();
+  renderStorage(); // no-op off the storage page
+}
+
+function showStorage() {
+  state.demo = null;
+  view.innerHTML = `<div class="page">
+    <div class="page-head"><h1>Storage</h1><span class="muted small" id="storage-where"></span></div>
+    <div id="storage-body"><div class="empty">Measuring…</div></div>
+  </div>`;
+  renderStorage(); // the last numbers right away, then fresh ones
+  loadStorage().catch((e) => {
+    if ($("#storage-body")) $("#storage-body").innerHTML = `<div class="warning">⚠ ${esc(e.message)}</div>`;
+  });
+}
+
+function renderStorage() {
+  const body = $("#storage-body"), s = state.storage;
+  if (!body || !s) return;
+  const r = s.renders;
+  const total = r.size + s.videos.size + s.demos.size;
+  $("#storage-where").textContent = `${size(total)} used in ${s.path} · ${size(s.disk_free)} free on this drive`;
+  const kept = r.items.filter((x) => x.state === "failed").length;
+  const row = (x) => {
+    const [label, tip] = RENDER_STATE[x.state];
+    const what = x.player ? `${esc(x.player)} · ${esc(mapName(x.map))}` : `Render ${esc(x.id)}`;
+    return `<li><span class="dot" style="--map:${mapColor(x.map)}"></span>
+      <span class="what" title="data\\renders\\${esc(x.id)}">${what}
+        <span class="muted small">${x.player ? esc(MODE_TITLE[x.mode] || "") : ""}</span></span>
+      <span class="src ${x.state}" title="${esc(tip)}">${label}</span>
+      <span class="muted small when">${ago(x.mtime)}</span>
+      <span class="sz">${size(x.size)}</span>
+      <button class="icon-btn" data-del-render="${esc(x.id)}" aria-label="Delete these files"
+        title="${x.state === "active" ? "In use by a render" : "Delete these files"}" ${x.state === "active" ? "disabled" : ""}>${ICON.trash}</button></li>`;
+  };
+  const section = (title, meta, text, action, extra = "") => `<section class="panel store">
+    <div class="store-head"><div><h2>${title} <span class="muted">${meta}</span></h2><p class="muted small">${text}</p></div>
+      ${action}</div>${extra}</section>`;
+  const listOpen = $("#render-files")?.open ?? false;
+  body.innerHTML =
+    section("Recording files", size(r.size),
+      `Raw CS2 recordings and clip pieces that every render leaves in <code>data\\renders</code>. A finished video
+       doesn't need them, so they're safe to delete.${kept ? ` Clean up keeps ${plural(kept, "failed render")}, so that
+       Retry doesn't have to record again.` : ""}`,
+      `<button id="clean" class="primary" ${r.freeable ? "" : "disabled"}>${r.freeable ? `Clean up · ${size(r.freeable)}` : "Nothing to clean up"}</button>`,
+      r.items.length ? `<details id="render-files" ${listOpen ? "open" : ""}>
+        <summary>${plural(r.items.length, "render")}</summary><ul class="files">${r.items.map(row).join("")}</ul></details>` : "") +
+    section("Finished videos", `${size(s.videos.size)} · ${plural(s.videos.count, "video")}`,
+      "Your video library. Delete the ones you no longer want on the Videos page.",
+      `<a class="btn" href="#/videos">Open Videos</a>`) +
+    section("Uploaded demos", `${size(s.demos.size)} · ${plural(s.demos.count, "demo")}`,
+      "Copies made when you upload a demo. Remove them on the Demos page. Demos added by path stay where they are and aren't counted.",
+      `<a class="btn" href="#/demos">Open Demos</a>`);
+}
+
+async function cleanStorage(btn) {
+  const r = state.storage.renders;
+  const n = r.items.filter((x) => ["done", "no_video"].includes(x.state)).length;
+  if (!confirm(`Delete the recording files of ${plural(n, "render")} (${size(r.freeable)})?\n\nFinished videos stay in the library.`)) return;
+  btn.disabled = true;
+  btn.textContent = "Cleaning up…";
+  try {
+    const res = await postJSON("/api/storage/clean", {});
+    toast(`Cleaned up: ${size(res.freed)} freed.`);
+  } catch (e) {
+    toast(`⚠ ${esc(e.message)}`);
+  }
+  await loadStorage().catch(() => {});
+}
+
+async function deleteRenderFiles(id) {
+  const x = state.storage?.renders.items.find((i) => i.id === id);
+  if (!x) return;
+  const note = x.state === "failed" ? "\n\nThis render failed and can still be retried. Without these files, Retry records everything again."
+    : x.state === "done" ? "\n\nThe finished video stays in the library." : "";
+  if (!confirm(`Delete these recording files (${size(x.size)})?${note}`)) return;
+  try {
+    const res = await api(`/api/storage/renders/${encodeURIComponent(id)}`, { method: "DELETE" });
+    toast(`${size(res.freed)} freed.`);
+  } finally {
+    await loadStorage().catch(() => {});
+  }
 }
 
 // ---- jobs: poll until done ------------------------------------------------------------------
@@ -694,6 +807,7 @@ async function poll(id) {
       if (job.status === "done" || job.status === "error") {
         if (job.status === "done") {
           loadVideos().then(renderLibrary);
+          loadStorage().catch(() => {}); // its recording files can be cleaned up now
           toast(`Video ready: ${esc(job.player)} · ${esc(mapName(job.map))}. <a href="#/videos">Watch</a>`, 10000);
         }
         break;
@@ -762,6 +876,12 @@ view.addEventListener("click", (e) => {
     const video = document.createElement("video");
     Object.assign(video, { controls: true, autoplay: true, src: btn.dataset.play });
     btn.replaceWith(video);
+  } else if (t.closest("[data-del-video]")) {
+    deleteVideo(t.closest("[data-del-video]")).then(() => loadStorage()).catch((err) => toast(`⚠ ${esc(err.message)}`));
+  } else if (t.closest("#clean")) {
+    cleanStorage(t.closest("#clean"));
+  } else if (t.closest("[data-del-render]")) {
+    deleteRenderFiles(t.closest("[data-del-render]").dataset.delRender).catch((err) => toast(`⚠ ${esc(err.message)}`));
   }
 });
 
@@ -816,4 +936,5 @@ loadStatus().catch(() => {});
 loadJobs().catch(() => {});
 loadVideos().catch(() => {});
 loadDemos().catch(() => {});
+loadStorage().catch(() => {});
 route();

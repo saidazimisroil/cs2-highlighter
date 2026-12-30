@@ -234,6 +234,32 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 .video-info { padding: 12px 14px; display: grid; gap: 4px; }
 .video-info .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .video-info a.dl { color: var(--accent); font-size: 13px; }
+.video-info .acts { display: inline-flex; align-items: center; gap: 12px; flex: none; }
+.video-info button.del { color: var(--muted); }
+.video-info button.del:hover { color: var(--err); }
+
+/* ---- storage ----------------------------------------------------------------------------- */
+a.btn { flex: none; padding: 9px 16px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+a.btn:hover { border-color: var(--muted); }
+.store-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.store-head > div { flex: 1; min-width: 240px; }
+.store-head h2 { margin-bottom: 4px; }
+.store-head h2 span { font-weight: 400; margin-left: 6px; font-variant-numeric: tabular-nums; }
+.store-head p { margin: 0; max-width: 70ch; }
+.store-head button { flex: none; white-space: nowrap; }
+.store code { color: var(--text); }
+.store details { margin-top: 14px; }
+.store summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.files { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.files li {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto 84px 64px auto; gap: 12px; align-items: center;
+  padding: 3px 4px 3px 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+}
+.files .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .what .small { margin-left: 6px; }
+.files .when, .files .sz { text-align: right; font-variant-numeric: tabular-nums; }
+.files .src.failed, .files .src.active { background: var(--accent-soft); color: var(--accent); }
+.files .icon-btn:not(:disabled):hover { color: var(--err); }
 
 .toast {
   position: fixed; right: 20px; bottom: 20px; z-index: 20; display: flex; align-items: center; gap: 14px;
@@ -263,4 +289,6 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
   .tabs { display: grid; grid-template-columns: 1fr 1fr; }
   .hl { grid-template-columns: auto 1fr auto; }
   .hl .bar { display: none; }
+  .files li { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .files .src, .files .when { display: none; }
 }

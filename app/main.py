@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -15,14 +16,15 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_patch, find_cs2_version, find_csdm, find_ffmpeg,
-                     find_ffprobe, find_font, find_hlae)
+from .config import (DATA_DIR, DEMOS_DIR, OUTPUT_DIR, RENDERS_DIR, find_cs2, find_cs2_patch, find_cs2_version,
+                     find_csdm, find_ffmpeg, find_ffprobe, find_font, find_hlae)
 from .hlae_update import UpdateError, installed_info, support_warning, update_hlae
 from .highlights import (MODES, VICTIM_MODES, Highlight, Options, add_victim_views, detect_highlights,
                          miss_weapons, pick_hook, utility_kinds)
 from .jobs import JobManager
 from .parser import MatchData, demo_summary, parse_demo, parse_throws
 from .render import RenderSettings, demo_warning
+from .storage import remove_folder, render_folders
 
 STATIC = Path(__file__).parent / "static"
 INDEX = DEMOS_DIR / "index.json"
@@ -389,12 +391,93 @@ def list_videos():
     return sorted((_video_info(p) for p in OUTPUT_DIR.glob("*.mp4")), key=lambda v: -v["mtime"])
 
 
-@app.get("/api/videos/{name}")
-def get_saved_video(name: str):
+def _saved_video(name: str) -> Path:
     p = OUTPUT_DIR / name
     if Path(name).name != name or p.suffix.lower() != ".mp4" or not p.is_file():
         raise HTTPException(404, "No such video")
-    return FileResponse(p, media_type="video/mp4", filename=name)
+    return p
+
+
+@app.get("/api/videos/{name}")
+def get_saved_video(name: str):
+    return FileResponse(_saved_video(name), media_type="video/mp4", filename=name)
+
+
+@app.delete("/api/videos/{name}")
+def delete_saved_video(name: str):
+    """Deletes a finished video and the .json written next to it."""
+    p = _saved_video(name)
+    freed = p.stat().st_size
+    for attempt in range(6):
+        try:
+            p.unlink()
+            break
+        except PermissionError:  # Windows: open somewhere. The page's own player lets go a moment after it stops
+            if attempt == 5:
+                raise HTTPException(409, "The video is in use: it's still being made, or open in another program.")
+            time.sleep(0.3)
+    p.with_suffix(".json").unlink(missing_ok=True)
+    return {"freed": freed}
+
+
+# ---- storage: what the data folder holds, and deleting the working files renders leave behind -------
+
+CLEANABLE = ("done", "no_video")  # states of data/renders folders that Clean up deletes
+
+
+def _render_items() -> list[dict]:
+    """Each data/renders/<job id> folder with whose it is. state: "active" (the render is queued or
+    running, so its files are never deleted), "failed" (failed in this session: Clean up keeps the
+    recordings so that a Retry doesn't record them again), "done" (the video is finished) or "no_video"
+    (left by a render that failed or was cut off in an earlier session, or whose video was deleted)."""
+    videos = {v["job"]: v for v in map(_video_info, OUTPUT_DIR.glob("*.mp4"))}
+    items = []
+    for r in render_folders(RENDERS_DIR):
+        job, video = jobs.jobs.get(r["id"]), videos.get(r["id"])
+        if job:
+            state = {"done": "done", "error": "failed"}.get(job.status, "active")
+            who = {"player": job.player_name, "map": job.match.map_name, "mode": job.mode}
+        else:
+            state = "done" if video else "no_video"
+            who = {k: video[k] for k in ("player", "map", "mode")} if video else {}
+        items.append(r | who | {"state": state})
+    return items
+
+
+@app.get("/api/storage")
+def storage():
+    """How much disk space the app's files take. "freeable" is what Clean up would delete."""
+    renders = _render_items()
+    videos = [p.stat().st_size for p in OUTPUT_DIR.glob("*.mp4")]
+    demos = [p.stat().st_size for p in DEMOS_DIR.glob("*.dem")]  # copies made by the upload button
+    return {
+        "path": str(DATA_DIR), "disk_free": shutil.disk_usage(DATA_DIR).free,
+        "renders": {"size": sum(r["size"] for r in renders), "items": renders,
+                    "freeable": sum(r["size"] for r in renders if r["state"] in CLEANABLE)},
+        "videos": {"size": sum(videos), "count": len(videos)},
+        "demos": {"size": sum(demos), "count": len(demos)},
+    }
+
+
+@app.post("/api/storage/clean")
+def clean_storage():
+    """Deletes the recording files of every render that no longer needs them (see _render_items)."""
+    todo = [r for r in _render_items() if r["state"] in CLEANABLE]
+    return {"freed": sum(remove_folder(RENDERS_DIR / r["id"]) for r in todo), "removed": len(todo)}
+
+
+@app.delete("/api/storage/renders/{job_id}")
+def delete_render_files(job_id: str):
+    """Deletes one render's recording files. Unlike Clean up, this also takes a failed render's."""
+    p = RENDERS_DIR / job_id
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id) or not p.is_dir():  # a folder name, never "..": this deletes
+        raise HTTPException(404, "No such recording files")
+    job = jobs.jobs.get(job_id)
+    if job and job.status not in ("done", "error"):
+        raise HTTPException(409, "This render is still running. Its files can be deleted when it has finished.")
+    if job and job.status == "error":
+        jobs.forget_recordings(job_id)
+    return {"freed": remove_folder(p)}
 
 
 # Without Cache-Control, browsers keep using an old app.js after an update and new UI doesn't show.

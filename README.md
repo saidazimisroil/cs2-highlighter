@@ -62,7 +62,12 @@ opens http://127.0.0.1:8765.
    or set **Opening hook** to Off in Settings. The hook is cut from footage that's recorded anyway,
    so it doesn't make CS2 record for longer.
 5. **Videos** (sidebar) shows the render's progress and log, and every finished video in
-   `data\output\`, with a player and a download link.
+   `data\output\`, with a player, a download link and a Delete button.
+6. **Storage** (sidebar) shows how much disk space the app uses. Every render leaves its raw CS2
+   recordings and clip pieces in `data\renders\`, about 1 GB per video, and a finished video no
+   longer needs them: **Clean up** deletes them. It keeps the files of renders that are still
+   running, and of failed ones, so that Retry doesn't have to record again. Open the list to
+   delete a single render's files.
 
 Recording speed: HLAE records frame by frame, so the video is smooth even on integrated
 graphics, it just takes longer than real time. 720p is the default for that reason.
@@ -148,5 +153,6 @@ app/render.py      recording modes; CS Demo Manager config + `csdm video` runner
 app/hlae.py        `hlae` mode: cfg generation + launching CS2 through HLAE
 app/compile.py     FFmpeg title card, labels, crossfades
 app/jobs.py        one background worker (CS2 can only run once)
+app/storage.py     folder sizes and deleting renders' working files      (Storage page)
 app/main.py        FastAPI API + serves app/static
 ```

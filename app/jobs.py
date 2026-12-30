@@ -120,6 +120,14 @@ class JobManager:
             self._record_queue.put(job)
         return job
 
+    def forget_recordings(self, job_id: str) -> None:
+        """For a failed job whose recording files are being deleted (Storage page): a Retry then records
+        everything again instead of looking for the files."""
+        job = self.jobs[job_id]
+        job.recorded.clear()
+        job.segments = None
+        job.add_log("Recording files deleted: a Retry records everything again.")
+
     @staticmethod
     def _fail(job: Job, e: Exception) -> None:
         job.status = "error"

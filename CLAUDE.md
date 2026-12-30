@@ -96,10 +96,16 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   - `DELETE /api/demos/{id}` deletes the file only for uploaded copies, which live in `DEMOS_DIR`.
   - `/api/videos` lists `data/output/*.mp4` from disk, so finished videos outlive the in-memory
     job list. Jobs write a `.json` sidecar with player/map/mode, and older files are described
-    from their names.
+    from their names. `DELETE /api/videos/{name}` removes a video and its sidecar.
+  - Storage page (`storage.py` has the file work): `/api/storage` sizes `data/renders`, the videos
+    and the uploaded demos. A job's working files (`data/renders/<job id>`: raw recordings, compile
+    pieces) are never deleted automatically. `POST /api/storage/clean` deletes them for finished
+    renders and for folders no job in memory owns. It keeps running jobs' files, and failed jobs'
+    too, because a Retry reuses the recordings. `DELETE /api/storage/renders/{id}` also takes a
+    failed job's, and `JobManager.forget_recordings` then makes its Retry record everything again.
   - Everything under `data/` is gitignored runtime state.
 - **app/static**: plain JS, no build step. `app.js` has a hash router (`#/demos`,
-  `#/demo/<id>/<steamid>/<mode>`, `#/videos`) and one render function per view, with events
+  `#/demo/<id>/<steamid>/<mode>`, `#/videos`, `#/storage`) and one render function per view, with events
   delegated on `#view`. Settings and recent demos are kept in `localStorage`.
 
 ## HLAE recording mode (`hlae.py`): the fragile part
