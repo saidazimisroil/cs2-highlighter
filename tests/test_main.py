@@ -45,6 +45,7 @@ def test_old_video_names_are_read_back():
     assert info("de_nuke_diaS_6dea75a80b") == {"map": "de_nuke", "player": "diaS", "mode": "best"}
     assert info("de_nuke_STARK_awp_miss_45d1f01e6b") == {"map": "de_nuke", "player": "STARK", "mode": "awp_miss"}
     assert info("de_dust2_far_cry001_1940f0a6a8")["player"] == "far_cry001"
+    assert info("de_dust2_rifl_utility_1940f0a6a8") == {"map": "de_dust2", "player": "rifl", "mode": "utility"}
 
 
 def test_source_from_server_name():

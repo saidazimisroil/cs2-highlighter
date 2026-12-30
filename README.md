@@ -35,14 +35,23 @@ opens http://127.0.0.1:8765.
    its map, final score, source (FACEIT / xPlay / Valve MM), date and size; the bin icon removes it
    from the list (an uploaded copy is deleted, a demo added by path keeps its file).
 2. Open a demo and pick the player (rows show their kills–deaths).
-3. Pick a tab: *Best rounds* (best are pre-picked), *Knife kills*, *Missed shots* or *Deaths* (each
+3. Pick a tab: *Best rounds* (best are pre-picked), *Knife kills*, *Missed shots*, *Deaths* (each
    death from the player's view, then replayed from the killer's; CS2 starts twice for this one,
-   since the demo can only play forward in one run).
+   since the demo can only play forward in one run) or *Utility*.
    - *Best rounds* and *Knife kills* also list the **knife round** that FACEIT and xPlay matches
      start with, if the player got a kill in it. It isn't counted in the score, K–D or round numbers.
    - *Missed shots*: pick the guns in the chip row (snipers are pre-picked when the player used
      one). A burst — a spray, a double tap — counts as one miss when none of its bullets hit, and
      misses a few seconds apart share a clip.
+   - *Utility*: one clip per grenade the player threw, to see how well it was thrown. The clip
+     starts in the player's view (the line-up); when the grenade leaves the hand, a camera follows
+     it until it goes off, then backs away to show what it did. Each clip's label says what came of
+     it: how many enemies a flash blinded and for how long (or that it blinded nobody, teammates
+     or the player), the damage of an HE or a fire, a molotov that was put out early or didn't
+     burn. Clips the numbers call wasted are marked in the list. Pick the kinds of grenade in the
+     chip row. Grenades thrown while another one is still in the air are recorded in a second CS2
+     run. The follow camera needs the default `hlae` recording mode; it has no map data, so it
+     flies along the grenade's own path to stay out of walls.
 4. Untick/tick clips, set the options in **Settings** (kept between visits), then **Render video**.
    Besides timing, kill feed and quality, Settings can turn on **X-ray** (every player's outline
    through walls), **Names over heads**, and **Who's talking**, which shows the name of each
@@ -134,6 +143,7 @@ rest of the pipeline: `set CSDM_PATH=%CD%\scripts\fake_csdm.bat` then `run.bat`.
 ```
 app/parser.py      demo → players, rounds (with alive rosters), deaths   (demoparser2)
 app/highlights.py  scoring, clutch detection, clip segments              (pure functions)
+app/camera.py      the camera that follows a grenade in utility mode     (pure functions)
 app/render.py      recording modes; CS Demo Manager config + `csdm video` runner
 app/hlae.py        `hlae` mode: cfg generation + launching CS2 through HLAE
 app/compile.py     FFmpeg title card, labels, crossfades

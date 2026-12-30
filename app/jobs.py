@@ -30,7 +30,8 @@ class Job:
     highlights: list[Highlight]
     settings: RenderSettings
     mode: str = "best"  # highlights.MODES
-    weapons: list[str] = field(default_factory=list)  # misses mode: the guns picked (empty = all)
+    # misses mode: the guns picked; utility mode: the kinds of grenade picked (empty = all)
+    weapons: list[str] = field(default_factory=list)
     hook_id: str = ""  # the highlight whose moment opens the video in slow motion; "" = no hook
     status: str = "queued"  # queued | recording | recorded (waits to compile) | compiling | done | error
     log: list[str] = field(default_factory=list)

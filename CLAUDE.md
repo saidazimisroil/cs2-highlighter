@@ -26,7 +26,7 @@ live only in memory, so restart the server to pick up code changes. A restart dr
 
 ## Pipeline
 
-`parser.py` → `highlights.py` → `render.py` / `hlae.py` → `compile.py`. `jobs.py` runs it, and
+`parser.py` → `highlights.py` (+ `camera.py`) → `render.py` / `hlae.py` → `compile.py`. `jobs.py` runs it, and
 `main.py` exposes it over HTTP.
 
 - **parser.py**: demoparser2 → `MatchData` (players, rounds with per-round alive rosters,
@@ -69,6 +69,17 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   Kills within `VICTIM_GROUP_S` of each other are shown first, then each victim's view, with no
   overlaps. The views replay moments that were already recorded, so they cost a second CS2 pass.
   `plan_passes` only allows the small `MAX_OVERLAP` between segments from the same point of view.
+- **Utility mode** (`detect_utility`): one clip per grenade the player threw, with the result in the
+  label (`throw_result`: enemies blinded, damage, "wasted"). `parser.parse_throws` reads the throws
+  (demoparser2 `parse_grenades` gives each projectile's position on every tick; entity ids are reused,
+  so `_flights` splits them). It costs a few seconds, so `main._match(throws=True)` only runs it when
+  this mode is asked for (`MatchData.throws` is `None` until then). `weapons` carries the picked kinds.
+  The clip is one segment: the player's view until the grenade leaves the hand, then `Segment.camera`
+  (`camera.follow_camera`, keyframes) takes over. With no map geometry, the camera trails the grenade
+  along the grenade's own path (known to be free of walls), then backs off along it to watch the
+  result, staying where the path suggests a clear line of sight. Turn speed and pitch are capped.
+  Throws while another grenade is in the air make overlapping segments, which `plan_passes` puts in
+  separate passes. No hook (`moment_tick` is `None`). The csdm render modes ignore the camera.
 - X-ray and names over heads are plain cvars in `setup.cfg` (`spec_show_xray`,
   `cl_teamid_overhead_mode`), written explicitly even when off because the cs2-profile keeps cvars.
   The crosshair is too (`hlae.crosshair_cvars`): the player's own via `cl_show_observer_crosshair 2`,
@@ -105,6 +116,15 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   skipped when the next segment is within about 1 s. Seeking backwards replays from the start
   and is very slow. Segments that overlap (a `deaths`-mode death replayed from the killer's view,
   `Segment.pov`) are split by `plan_passes` into separate CS2 runs, each forward-only.
+- **Grenade camera** (utility mode, segments with `Segment.camera`): on the tick of the camera's
+  first keyframe `camN.cfg` runs `cl_demo_freecam 0` + `spec_goto` (the free camera: in first person
+  the player model is hidden and the gun would float in front of the lens; `spec_goto` needs the demo
+  UI's free camera off since the 2026-10-14 CS2 update), then loads `camN.xml` with `mirv_campath load`,
+  lines it up with `mirv_campath offset current` (path times are seconds from its first keyframe; HLAE
+  plays paths on game time, not ticks) and enables it. The XML is written next to the recordings and
+  holds `rx`/`ry`/`rz` = roll/pitch/yaw. Every `prepN.cfg` of such a pass turns the path off again and
+  goes back to `spec_mode 1`. This was written from HLAE's and CS Demo Manager's source and has not
+  been through a real render yet: check timing (camera vs grenade) and the HUD on the first one.
 - **Quoted arguments go in a cfg**: `mirv_cmd` can't hold nested quotes, so commands with quoted
   arguments (player name, output paths) go in `prepN.cfg`, which is exec'd at the right tick.
 - **`demo_ui_mode 0` before `playdemo`**: otherwise the playback bar ends up in the recording.

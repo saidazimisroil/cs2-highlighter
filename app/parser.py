@@ -48,6 +48,25 @@ class Shot:
 
 
 @dataclass
+class Throw:
+    """One grenade thrown in the match, with its flight and what it did."""
+    tick: int  # when it left the hand (weapon_fire)
+    round: int
+    thrower: str
+    kind: str  # THROW_KINDS: "smoke", "flash", "he", "molotov" (also the incendiary) or "decoy"
+    path: list[tuple[int, float, float, float]]  # (tick, x, y, z) on every tick of the flight, until it pops
+    pop_tick: int | None  # when it went off (the smoke blooms, the fire starts); None = it never did
+    blinded: list[tuple[str, float]] = field(default_factory=list)  # flash: (steamid, seconds blind)
+    damage: list[tuple[str, int]] = field(default_factory=list)  # HE, fire: (victim steamid, health lost)
+    burn_ticks: int | None = None  # molotov: how long the fire lasted
+
+    @property
+    def end_tick(self) -> int:
+        """When the flight is over: the pop, or the last tick it was seen."""
+        return self.pop_tick if self.pop_tick is not None else self.path[-1][0]
+
+
+@dataclass
 class Round:
     number: int
     start_tick: int  # freeze time ended
@@ -69,6 +88,9 @@ class MatchData:
     # because it isn't part of the match: it doesn't count for the score, K-D or round numbers.
     knife_round: Round | None = None
     knife_deaths: list[Death] = field(default_factory=list)
+    # Grenade throws, in tick order. Read only when the utility mode asks (parse_throws, a few more
+    # seconds), so None = not read yet.
+    throws: list[Throw] | None = None
 
     def player(self, steamid: str) -> Player | None:
         return next((p for p in self.players if p.steamid == steamid), None)
@@ -211,6 +233,114 @@ def _parse_shots(parser: DemoParser, starts: list[int]) -> list[Shot]:
         shots.append(Shot(tick, idx + 1, shooter, r.weapon, hit))
     shots.sort(key=lambda s: s.tick)
     return shots
+
+
+THROW_KINDS = {  # projectile class in parse_grenades -> (kind, the event that says it went off)
+    "CSmokeGrenadeProjectile": ("smoke", "smokegrenade_detonate"),
+    "CFlashbangProjectile": ("flash", "flashbang_detonate"),
+    "CHEGrenadeProjectile": ("he", "hegrenade_detonate"),
+    "CMolotovProjectile": ("molotov", "inferno_startburn"),
+    "CDecoyProjectile": ("decoy", "decoy_started"),
+}
+FLIGHT_GAP = 8  # ticks without data that end a flight (entity ids are used again by later grenades)
+THROW_LEAD = 64  # a flight starts at most this many ticks after its weapon_fire
+BURN_MATCH = 6  # a molotov's fire starts within this many ticks of its flight ending
+FIRE_WEAPONS = ("inferno", "molotov", "incgrenade")  # player_hurt weapon names for fire damage
+
+
+def _events(parser: DemoParser, names: list[str]) -> dict[str, list]:
+    """name -> rows of that event, read in one pass over the demo. Events the demo doesn't have give []."""
+    try:
+        found = dict(parser.parse_events(names))
+    except Exception:
+        found = {}
+    return {n: list(found[n].itertuples()) if isinstance(found.get(n), pd.DataFrame) else [] for n in names}
+
+
+def _flights(grenades: pd.DataFrame) -> list[tuple[str, int, str, list[tuple[int, float, float, float]]]]:
+    """(projectile class, entity id, thrower, [(tick, x, y, z)]) for every grenade in the air, from
+    parse_grenades(). An entity id is used again by later grenades, so a gap in the ticks, another
+    thrower or another class starts a new flight."""
+    df = grenades[grenades["grenade_type"].isin(list(THROW_KINDS)) & grenades["x"].notna()]
+    df = df.sort_values(["grenade_entity_id", "tick"])
+    out, cur, key, last = [], [], None, 0
+    for cls, eid, x, y, z, tick, sid in zip(df["grenade_type"], df["grenade_entity_id"], df["x"], df["y"],
+                                            df["z"], df["tick"], df["steamid"]):
+        k = (cls, int(eid), _sid(sid))
+        if k != key or tick - last > FLIGHT_GAP:
+            if cur:
+                out.append((*key, cur))
+            cur, key = [], k
+        if not cur or tick > last:
+            cur.append((int(tick), float(x), float(y), float(z)))
+        last = int(tick)
+    if cur:
+        out.append((*key, cur))
+    return out
+
+
+def parse_throws(path: str | Path, rounds: list[Round]) -> list[Throw]:
+    """Every grenade thrown while a round was live: its flight path tick by tick, when it went off,
+    and what it did (who a flash blinded and for how long, the damage of an HE or a fire). [] if the
+    demo's grenade data can't be read."""
+    parser = DemoParser(str(path))
+    try:
+        flights = _flights(parser.parse_grenades())
+    except Exception:
+        return []
+    pop_events = [ev for _, ev in THROW_KINDS.values()]
+    ev = _events(parser, ["weapon_fire", "inferno_expire", "player_blind", "player_hurt", *pop_events])
+    fires: dict[str, list[int]] = {}  # thrower -> ticks they let go of a grenade
+    for r in ev["weapon_fire"]:
+        if any(w in _str(r.weapon) for w in ("grenade", "flashbang", "molotov", "decoy")):
+            fires.setdefault(_sid(r.user_steamid), []).append(int(r.tick))
+    pops = {name: ev[name] for name in pop_events}
+    burn_ends = {int(r.entityid): int(r.tick) for r in ev["inferno_expire"]}
+    blinds = ev["player_blind"]
+    hurts = [r for r in ev["player_hurt"] if _str(r.weapon) in ("hegrenade", *FIRE_WEAPONS)]
+    starts = [r.start_tick for r in rounds]
+
+    throws = []
+    for cls, eid, thrower, pts in sorted(flights, key=lambda f: f[3][0][0]):
+        kind, event = THROW_KINDS[cls]
+        first, last = pts[0][0], pts[-1][0]
+        idx = bisect_right(starts, first) - 1
+        if idx < 0 or first > rounds[idx].end_tick or not thrower:
+            continue  # warmup, the knife round, or thrown around after the round ended
+        fired = [t for t in fires.get(thrower, []) if first - THROW_LEAD <= t <= first]
+        throw = Throw(max(fired, default=first), rounds[idx].number, thrower, kind, pts, None)
+        if kind == "molotov":  # the fire is another entity: it starts where and when the bottle breaks
+            burn = min((r for r in pops[event] if _sid(r.user_steamid) == thrower
+                        and abs(int(r.tick) - last - 1) <= BURN_MATCH), key=lambda r: abs(int(r.tick) - last), default=None)
+            if burn is not None:
+                throw.pop_tick = int(burn.tick)
+                end = burn_ends.get(int(burn.entityid), 0)
+                throw.burn_ticks = end - throw.pop_tick if end > throw.pop_tick else None
+                until = end if end > throw.pop_tick else rounds[idx].limit_tick
+                throw.damage = _damage(hurts, thrower, FIRE_WEAPONS, throw.pop_tick, until)
+        else:
+            throw.pop_tick = next((int(r.tick) for r in pops[event]
+                                   if int(r.entityid) == eid and first <= int(r.tick) <= last + FLIGHT_GAP), None)
+            if throw.pop_tick is not None:
+                throw.path = [p for p in pts if p[0] <= throw.pop_tick]  # smokes and HEs stay around after the pop
+                if kind == "flash":
+                    throw.blinded = [(_sid(r.user_steamid), float(r.blind_duration)) for r in blinds
+                                     if int(r.entityid) == eid and abs(int(r.tick) - throw.pop_tick) <= HIT_WINDOW]
+                elif kind == "he":
+                    throw.damage = _damage(hurts, thrower, ("hegrenade",), throw.pop_tick, throw.pop_tick + HIT_WINDOW)
+        throws.append(throw)
+    throws.sort(key=lambda t: t.tick)
+    return throws
+
+
+def _damage(hurts: list, attacker: str, weapons: tuple, start: int, end: int) -> list[tuple[str, int]]:
+    """(victim, health lost) per victim, for the attacker's player_hurt rows with these weapons in [start, end]."""
+    total: dict[str, int] = {}
+    for r in hurts:
+        if _sid(r.attacker_steamid) == attacker and _str(r.weapon) in weapons and start <= int(r.tick) <= end:
+            victim = _sid(r.user_steamid)
+            total[victim] = total.get(victim, 0) + int(r.dmg_health)
+    return list(total.items())
 
 
 SOURCES = (("faceit", "FACEIT"), ("xplay", "xPlay"), ("valve", "Valve MM"))  # server_name part -> label

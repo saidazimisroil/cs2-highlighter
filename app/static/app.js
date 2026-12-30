@@ -56,6 +56,7 @@ const state = {
   demos: [], videos: [], jobs: new Map(), polling: new Set(),
   demo: null, // the open demo (GET /api/demos/<id>)
   steamid: null, mode: "best", weapons: new Set(), weaponList: [], counts: {},
+  kinds: new Set(), kindList: [], // utility mode: the kinds of grenade picked (none = all) and thrown
   highlights: [], highlightsFor: null, hlToken: 0,
 };
 
@@ -248,7 +249,10 @@ const MODES = [
   { id: "knife", label: "Knife kills", empty: "This player has no knife kills in the match." },
   { id: "misses", label: "Missed shots", empty: "No missed shots with the picked guns." },
   { id: "deaths", label: "Deaths", empty: "This player didn't die in the match." },
+  { id: "utility", label: "Utility", empty: "This player threw no grenades of the picked kinds." },
 ];
+const KIND_LABEL = { smoke: "Smokes", flash: "Flashes", he: "HE grenades", molotov: "Molotovs", decoy: "Decoys" };
+const PLAIN_MODES = ["deaths", "utility"]; // clips without the until-death / until-round-end options
 const SNIPERS = ["weapon_awp", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1"];
 const SETTINGS = {
   pre: "4", post: "2", mvp: "10", killfeed: "all", xray: "off", names: "off", voice: "off", hook: "on", victim: "on",
@@ -277,7 +281,8 @@ async function showDemo(id, steamid, mode, token) {
   rememberDemo(id);
   renderSidebar();
   if (!$("#demo-page") || $("#demo-page").dataset.id !== id) {
-    Object.assign(state, { steamid: null, highlights: [], highlightsFor: null, weaponList: [], counts: {} });
+    Object.assign(state, { steamid: null, highlights: [], highlightsFor: null, weaponList: [], counts: {},
+      kindList: [], kinds: new Set() });
     renderDemoPage();
   }
   if (!state.demos.length) loadDemos().catch(() => {});
@@ -316,9 +321,9 @@ function renderDemoPage() {
         <aside class="settings"><details ${store.get("settingsOpen", true) ? "open" : ""} id="settings-box">
           <summary>Settings</summary>
           <div class="fields">
-            <label title="Seconds recorded before the first kill, death or missed shot">Before the moment
+            <label title="Seconds recorded before the first kill, death, missed shot or throw">Before the moment
               <span class="unit"><input data-set="pre" type="number" min="1" max="10" step="0.5" value="${esc(setting("pre"))}"> s</span></label>
-            <label title="Seconds recorded after the last kill, death or missed shot">After the moment
+            <label title="Seconds recorded after the last kill, death or missed shot, or after a grenade goes off">After the moment
               <span class="unit"><input data-set="post" type="number" min="0.5" max="10" step="0.5" value="${esc(setting("post"))}"> s</span></label>
             <label title="Keep recording after the round ends so the MVP music plays. 0 = off">MVP music
               <span class="unit"><input data-set="mvp" type="number" min="0" max="20" step="1" value="${esc(setting("mvp"))}"> s</span></label>
@@ -384,7 +389,16 @@ function renderPlayers() {
 async function loadPlayer(token) {
   state.highlights = [];
   state.counts = {};
+  state.kindList = [];
+  state.kinds = new Set();
   renderTabs();
+  // grenades are read from the demo the first time they're asked for (a few seconds), so don't wait
+  api(`/api/demos/${state.demo.id}/utility?steamid=${state.steamid}`).then((kinds) => {
+    if (stale(token)) return;
+    state.kindList = kinds;
+    state.counts.utility = kinds.reduce((n, k) => n + k.count, 0);
+    renderTabs();
+  }).catch(() => {});
   state.weaponList = await api(`/api/demos/${state.demo.id}/weapons?steamid=${state.steamid}`).catch(() => []);
   if (stale(token)) return;
   // snipers if the player missed with one, otherwise the gun they missed with most
@@ -413,10 +427,23 @@ function renderTabs() {
   renderWeapons();
 }
 
+function renderKinds(box) {
+  if (!state.kindList.length) {
+    box.innerHTML = `<span class="lbl">${state.counts.utility === undefined ? "Reading grenades…" : "This player threw no grenades in the match."}</span>`;
+    return;
+  }
+  const all = state.kinds.size === 0;
+  box.innerHTML = `<span class="lbl">Grenades</span>
+    <button class="wchip ${all ? "on" : ""}" data-kind="">All <b>${state.counts.utility ?? ""}</b></button>` +
+    state.kindList.map((k) => `<button class="wchip ${state.kinds.has(k.kind) ? "on" : ""}" data-kind="${k.kind}">
+      ${esc(KIND_LABEL[k.kind] || k.name)} <b>${k.count}</b></button>`).join("");
+}
+
 function renderWeapons() {
   const box = $("#weapons");
-  box.hidden = state.mode !== "misses";
+  box.hidden = !["misses", "utility"].includes(state.mode);
   if (box.hidden) return;
+  if (state.mode === "utility") return renderKinds(box);
   if (!state.weaponList.length) {
     box.innerHTML = `<span class="lbl">This player didn't fire a gun in the match.</span>`;
     return;
@@ -431,9 +458,12 @@ function renderWeapons() {
 function highlightQuery(mode, extra = {}) {
   return new URLSearchParams({
     steamid: state.steamid, mode, pre_s: setting("pre"), post_s: setting("post"), mvp_s: setting("mvp"),
-    weapons: mode === "misses" ? [...state.weapons].join(",") : "", ...extra,
+    weapons: [...pickedFor(mode)].join(","), ...extra,
   });
 }
+
+// what the mode's picker has ticked: guns (missed shots) or kinds of grenade (utility); none = all
+const pickedFor = (mode) => (mode === "misses" ? state.weapons : mode === "utility" ? state.kinds : []);
 
 // ids of the highlights with a per-round option on ("until_death" / "until_round_end")
 const idsWith = (flag) => state.highlights.filter((h) => h[flag]).map((h) => h.id);
@@ -458,7 +488,7 @@ async function loadHighlights({ quiet = false } = {}) {
     if (same) hs.forEach((h) => (h.selected = known.has(h.id) ? keep.has(h.id) : h.selected));
     state.highlights = hs;
     state.highlightsFor = key;
-    if (state.mode !== "misses") state.counts[state.mode] = hs.length;
+    if (!["misses", "utility"].includes(state.mode)) state.counts[state.mode] = hs.length; // those count every gun / kind
     renderTabs();
     renderHighlights();
   } catch (e) {
@@ -467,6 +497,10 @@ async function loadHighlights({ quiet = false } = {}) {
 }
 
 const metaText = (h) => {
+  if (state.mode === "utility") {
+    return (h.tags.includes("WASTED") ? "wasted · " : "") +
+      (h.camera ? "player's view, then the camera follows the grenade" : "player's view only");
+  }
   if (state.mode === "deaths") return h.segments.length > 1 ? "player's view, then killer's view" : "player's view only";
   return (h.misses ? plural(h.misses, "miss") : `${plural(h.kills, "kill")} · ${h.headshots} HS`) +
     ` · ${plural(h.segments.length, "segment")}`;
@@ -488,7 +522,7 @@ function renderHighlights() {
         <input type="checkbox" data-id="${h.id}" ${h.selected ? "checked" : ""} aria-label="Include ${esc(h.label)}">
         <div><div class="label">${esc(h.label)}</div>
           <div class="meta">${metaText(h)}</div>
-          <div class="opts">${state.mode === "deaths" ? "" : `
+          <div class="opts">${PLAIN_MODES.includes(state.mode) ? "" : `
             <label title="${h.died ? "Keep recording until the player dies this round" : "Survived this round"}" class="${h.died ? "" : "off"}">
               <input type="checkbox" data-id="${h.id}" data-opt="until_death" ${h.until_death ? "checked" : ""} ${h.died ? "" : "disabled"}> until death</label>
             <label title="Keep recording until the round ends">
@@ -540,7 +574,7 @@ async function render() {
   const [width, height, framerate] = setting("quality").split("x").map(Number);
   const body = {
     demo_id: state.demo.id, steamid: state.steamid, mode: state.mode,
-    weapons: state.mode === "misses" ? [...state.weapons] : [],
+    weapons: [...pickedFor(state.mode)],
     killfeed_all: setting("killfeed") === "all",
     xray: setting("xray") === "on", names: setting("names") === "on", voice: setting("voice") === "on",
     highlight_ids: state.highlights.filter((h) => h.selected).map((h) => h.id),
@@ -569,7 +603,8 @@ const STATUS_TEXT = {
   queued: "Waiting for CS2 to be free", recording: "Recording in CS2…",
   recorded: "Recorded, waiting to be put together", compiling: "Putting the video together…", done: "Done", error: "Failed",
 };
-const MODE_TITLE = { best: "Highlights", knife: "Knife kills", misses: "Missed shots", awp_miss: "AWP misses", deaths: "Deaths" };
+const MODE_TITLE = { best: "Highlights", knife: "Knife kills", misses: "Missed shots", awp_miss: "AWP misses", deaths: "Deaths",
+  utility: "Utility" };
 
 async function loadVideos() {
   state.videos = await api("/api/videos");
@@ -693,6 +728,13 @@ view.addEventListener("click", (e) => {
     if (!w) state.weapons = new Set(); // "All guns"
     else if (state.weapons.has(w)) state.weapons.delete(w);
     else state.weapons.add(w);
+    renderWeapons();
+    loadHighlights({ quiet: true });
+  } else if (t.closest("[data-kind]")) {
+    const k = t.closest("[data-kind]").dataset.kind;
+    if (!k) state.kinds = new Set(); // "All"
+    else if (state.kinds.has(k)) state.kinds.delete(k);
+    else state.kinds.add(k);
     renderWeapons();
     loadHighlights({ quiet: true });
   } else if (t.closest("#sel-all, #sel-none")) {

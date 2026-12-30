@@ -1,11 +1,11 @@
 import pytest
 
 from app.config import TICKRATE as S
-from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL_S, MISS_GROUP_S, VICTIM_CUT_S,
-                            VICTIM_MIN_S, VICTIM_POST_S, VICTIM_PRE_S, Highlight, Options, Segment,
+from app.highlights import (BURST_GAP_S, HOOK_PRE_S, HOOK_SLOW_LEAD_S, HOOK_TAIL_S, MISS_GROUP_S, UTILITY_LEAD_S,
+                            VICTIM_CUT_S, VICTIM_MIN_S, VICTIM_POST_S, VICTIM_PRE_S, Highlight, Options, Segment,
                             add_victim_views, detect_highlights, find_clutch, hook_window, miss_weapons,
-                            pick_hook, score_round, title_for)
-from app.parser import CT, KNIFE_ROUND, T, Death, MatchData, Player, Round, Shot, find_knife_round
+                            pick_hook, score_round, throw_result, title_for, utility_kinds)
+from app.parser import CT, KNIFE_ROUND, T, Death, MatchData, Player, Round, Shot, Throw, find_knife_round
 
 ME = "me"
 MATES = ["m1", "m2", "m3", "m4"]
@@ -516,3 +516,87 @@ def test_victim_views_go_in_a_second_pass_without_overlapping():
 def test_no_kills_no_victim_views():
     h = Highlight("x", 1, [], 1.0, "", [], None, [Segment(100, 500)])
     assert add_victim_views(h).pieces == [] and len(h.segments) == 1
+
+
+# ---- utility mode ----------------------------------------------------------------------------
+
+def throw(tick, kind="smoke", flight_s=2.0, thrower=ME, round=1, popped=True, **what):
+    """A grenade let go at tick that flies along +x for flight_s seconds, then pops."""
+    first = tick + 6  # the projectile shows up a few ticks after weapon_fire
+    path = [(first + i, i * 10.0, 0.0, 64.0) for i in range(int(flight_s * S))]
+    return Throw(tick, round, thrower, kind, path, path[-1][0] + 1 if popped else None, **what)
+
+
+def utility_match(throws, rounds=None):
+    return MatchData("de_test", [Player(ME, "me", T)], rounds or [make_round()], [], throws=throws)
+
+
+def test_utility_makes_one_clip_per_throw_with_a_camera_from_the_flight_on():
+    t = throw(3000, "smoke", flight_s=3)
+    hs = detect_highlights(utility_match([t, throw(4000, "flash", thrower="e1")]), ME, mode="utility")
+    assert [h.id for h in hs] == ["u3000"]  # other players' grenades aren't the player's clips
+    h = hs[0]
+    assert h.label == "ROUND 1 · SMOKE" and h.selected and h.moment_tick is None  # no slow-motion hook
+    seg = h.segments[0]
+    assert (seg.start_tick, seg.end_tick) == (3000 - 4 * S, t.pop_tick + 2 * S)
+    assert seg.camera[0].tick == t.path[0][0]  # the player's view until it leaves the hand
+    assert seg.camera[-1].tick > seg.end_tick  # and the camera path outlasts the recording
+
+
+def test_utility_kinds_filter_picker_and_title():
+    m = utility_match([throw(3000, "smoke"), throw(5000, "flash"), throw(6000, "flash"), throw(7000, "he", thrower="e1")])
+    assert utility_kinds(m, ME) == [{"kind": "smoke", "name": "SMOKES", "count": 1},
+                                    {"kind": "flash", "name": "FLASHES", "count": 2}]
+    hs = detect_highlights(m, ME, mode="utility", weapons={"flash"})
+    assert [h.label for h in hs] == ["ROUND 1 · FLASH · NOBODY BLINDED"] * 2
+    assert title_for("utility") == "UTILITY" and title_for("utility", ["flash"]) == "FLASHES"
+    assert title_for("utility", ["flash", "smoke"]) == "UTILITY"
+    assert detect_highlights(utility_match(None), ME, mode="utility") == []  # throws not read yet
+
+
+def test_flash_result_counts_only_real_blinds():
+    roster = make_round().roster
+    good = throw(3000, "flash", blinded=[("e1", 3.5), ("e2", 1.2), ("e3", 0.4), ("m1", 2.0), (ME, 1.5)])
+    assert throw_result(good, roster) == ("2 ENEMIES BLINDED (3.5 S) + 1 TEAMMATE + SELF", False, 1.0 + 3.5 + 1.2)
+    team = throw(3000, "flash", blinded=[("m1", 2.0), ("m2", 1.1), ("e1", 0.6)])
+    assert throw_result(team, roster)[:2] == ("BLINDED 2 TEAMMATES", True)
+    assert throw_result(throw(3000, "flash", blinded=[("e1", 0.3)]), roster)[:2] == ("NOBODY BLINDED", True)
+
+
+def test_he_and_molotov_results():
+    roster = make_round().roster
+    he = throw(3000, "he", damage=[("e1", 40), ("e2", 17), ("m1", 12)])
+    assert throw_result(he, roster) == ("57 DAMAGE · 12 TO TEAM", False, 1.0 + 57 / 20)
+    assert throw_result(throw(3000, "he"), roster)[:2] == ("NO DAMAGE", True)
+    put_out = throw(3000, "molotov", damage=[("e1", 8)], burn_ticks=3 * S)
+    assert throw_result(put_out, roster)[:2] == ("8 DAMAGE · PUT OUT AFTER 3.0 S", False)
+    assert throw_result(throw(3000, "molotov", burn_ticks=449), roster)[0] == "NO DAMAGE"
+    assert throw_result(throw(3000, "molotov", popped=False), roster)[:2] == ("DIDN'T BURN", True)
+    assert throw_result(throw(3000, "smoke"), roster) == ("", False, 1.0)
+
+
+def test_wasted_throws_are_tagged():
+    m = utility_match([throw(3000, "flash"), throw(6000, "he", damage=[("e1", 30)])])
+    assert [h.tags for h in detect_highlights(m, ME, mode="utility")] == [["FLASH", "WASTED"], ["HE GRENADE"]]
+
+
+def test_utility_clips_dont_overlap_unless_two_grenades_fly_at_once():
+    first = throw(3000, "smoke", flight_s=2)
+    soon = throw(first.pop_tick + 3 * S, "flash", flight_s=1)  # thrown 1 s after the first clip ends
+    a, b = [h.segments[0] for h in detect_highlights(utility_match([first, soon]), ME, mode="utility")]
+    assert b.start_tick == a.end_tick  # its 4 s of run-up would have overlapped: it starts later instead
+    assert soon.tick - b.start_tick >= UTILITY_LEAD_S * S
+
+    during = throw(3000 + S, "flash", flight_s=1)  # thrown while the smoke is still in the air
+    a, b = [h.segments[0] for h in detect_highlights(utility_match([first, during]), ME, mode="utility")]
+    assert b.start_tick < a.end_tick  # both flights are shown whole: recorded in separate passes
+
+
+def test_utility_skips_what_cant_be_shown():
+    rnd = make_round()
+    late = throw(rnd.limit_tick - S, "smoke", flight_s=3)  # still flying when the next round starts
+    dud = throw(3000, "flash", popped=False)  # never went off (the round ended on it)
+    burst = throw(5000, "molotov", popped=False)  # a molotov that didn't burn is worth seeing
+    hs = detect_highlights(utility_match([dud, burst, late, throw(7000, round=9)]), ME, mode="utility")
+    assert [h.label for h in hs] == ["ROUND 1 · MOLOTOV · DIDN'T BURN"]
+    assert hs[0].segments[0].end_tick == burst.path[-1][0] + 2 * S

@@ -1,4 +1,5 @@
 """Local web app: python -m uvicorn app.main:app  (or run.bat)"""
+import asyncio
 import json
 import os
 import shutil
@@ -18,9 +19,9 @@ from .config import (DEMOS_DIR, OUTPUT_DIR, find_cs2, find_cs2_patch, find_cs2_v
                      find_ffprobe, find_font, find_hlae)
 from .hlae_update import UpdateError, installed_info, support_warning, update_hlae
 from .highlights import (MODES, VICTIM_MODES, Highlight, Options, add_victim_views, detect_highlights,
-                         miss_weapons, pick_hook)
+                         miss_weapons, pick_hook, utility_kinds)
 from .jobs import JobManager
-from .parser import MatchData, demo_summary, parse_demo
+from .parser import MatchData, demo_summary, parse_demo, parse_throws
 from .render import RenderSettings, demo_warning
 
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +30,7 @@ INDEX = DEMOS_DIR / "index.json"
 app = FastAPI(title="CS2 Highlights")
 jobs = JobManager()
 _matches: dict[str, MatchData] = {}
+_throw_locks: dict[str, asyncio.Lock] = {}
 _lock = threading.Lock()
 
 
@@ -104,7 +106,18 @@ def _demo_path(demo_id: str) -> Path:
     return p
 
 
-async def _match(demo_id: str) -> MatchData:
+async def _match(demo_id: str, throws: bool = False) -> MatchData:
+    """The parsed demo. throws=True also reads its grenade throws (utility mode), which takes a few
+    more seconds, so it's done the first time they're asked for."""
+    m = await _parsed(demo_id)
+    if throws and m.throws is None:
+        async with _throw_locks.setdefault(demo_id, asyncio.Lock()):  # two requests at once read them once
+            if m.throws is None:
+                m.throws = await run_in_threadpool(parse_throws, _demo_path(demo_id), m.rounds)
+    return m
+
+
+async def _parsed(demo_id: str) -> MatchData:
     if demo_id not in _matches:
         path = _demo_path(demo_id)
         try:
@@ -123,6 +136,7 @@ def _highlight_dict(h: Highlight) -> dict:
         "segments": [[s.start_tick, s.end_tick] for s in h.segments],
         "died": h.death_tick is not None, "until_death": h.until_death, "until_round_end": h.until_round_end,
         "misses": h.misses, "moment_tick": h.moment_tick,
+        "camera": any(s.camera for s in h.segments),  # a camera follows the grenade (utility mode)
     }
 
 
@@ -232,7 +246,8 @@ async def get_demo(demo_id: str):
 async def get_highlights(demo_id: str, steamid: str, max_clips: int = 8, pre_s: float = 4, post_s: float = 2,
                          mvp_s: float = 10, until_death: str = "", until_round_end: str = "",
                          mode: str = "best", weapons: str = ""):
-    m = await _match(demo_id)
+    """weapons: the picked guns (misses mode) or kinds of grenade (utility mode); empty = all."""
+    m = await _match(demo_id, throws=mode == "utility")
     if not m.player(steamid):
         raise HTTPException(404, "Player not in this demo")
     hs = detect_highlights(m, steamid, Options(max_clips=max_clips, pre_s=pre_s, post_s=post_s, mvp_s=mvp_s),
@@ -250,6 +265,15 @@ async def get_weapons(demo_id: str, steamid: str):
     return miss_weapons(m, steamid)
 
 
+@app.get("/api/demos/{demo_id}/utility")
+async def get_utility(demo_id: str, steamid: str):
+    """The kinds of grenade the player threw and how many of each, for the utility picker."""
+    m = await _match(demo_id, throws=True)
+    if not m.player(steamid):
+        raise HTTPException(404, "Player not in this demo")
+    return utility_kinds(m, steamid)
+
+
 class JobIn(BaseModel):
     demo_id: str
     steamid: str
@@ -260,7 +284,8 @@ class JobIn(BaseModel):
     until_death: list[str] = []  # highlight ids recorded until the player's death
     until_round_end: list[str] = []  # highlight ids recorded until the round ends
     mode: str = "best"  # see highlights.MODES
-    weapons: list[str] = []  # misses mode: weapon_fire names of the guns to include (empty = all)
+    # misses mode: weapon_fire names of the guns to include; utility mode: kinds of grenade (empty = all)
+    weapons: list[str] = []
     killfeed_all: bool = True  # every kill in the kill feed, not only the player's
     xray: bool = False  # player outlines through walls
     names: bool = False  # player names over their heads
@@ -275,7 +300,7 @@ class JobIn(BaseModel):
 
 @app.post("/api/jobs")
 async def create_job(body: JobIn):
-    m = await _match(body.demo_id)
+    m = await _match(body.demo_id, throws=body.mode == "utility")
     player = m.player(body.steamid)
     if not player:
         raise HTTPException(404, "Player not in this demo")

@@ -4,12 +4,17 @@ HLAE starts CS2 with a generated cfg that schedules everything with mirv_cmd (HL
 tick-based command queue): jump to each segment with demo_gototick, lock the camera on the
 player, record with mirv_streams (video piped to FFmpeg plus a WAV), then quit. Each segment
 ends up as <out_dir>/<n>/video.mp4 + take*/audio.wav, muxed here into <out_dir>/<n>.mp4.
+
+A segment with a camera (utility mode: the camera follows a grenade) starts in the player's view like
+any other. When the camera takes over, the game switches to its free camera and an HLAE camera path
+(mirv_campath, loaded from an XML file written next to the recordings) flies it.
 """
 import os
 import subprocess
 import time
 from pathlib import Path
 
+from .camera import CamKey
 from .config import DATA_DIR, TICKRATE, find_cs2, find_cs2_patch, find_ffmpeg, find_hlae
 from .render import Done, RenderedSegment, RenderError, RenderSettings, Log, fresh_dir
 
@@ -26,6 +31,8 @@ START_TIMEOUT = 180       # seconds for CS2 to appear after HLAE starts
 RUN_TIMEOUT = 3 * 3600
 IDLE_TIMEOUT = 45         # seconds CS2 may stay open after the last segment's video stops growing
 WAV_HEADER = 44           # bytes in a WAV file with no samples
+CAMERA_FOV = 90           # field of view of the grenade camera
+MIN_KEYS = 4              # HLAE doesn't play a camera path with fewer keyframes
 MAX_OVERLAP = 2 * TICKRATE  # a segment starting this much before the previous one ends still shares its pass
 PASS_PAUSE = 5            # seconds between one pass's CS2 closing and the next one starting
 CS2_CLOSE_WAIT = 120      # seconds to wait for a CS2 the user left open before giving up
@@ -75,19 +82,49 @@ def crosshair_cvars() -> list[str]:
             "cl_crosshair_outlinethickness 1"]
 
 
+def campath_xml(keys: list[CamKey]) -> str:
+    """An HLAE camera path file (mirv_campath load). Times are seconds from the first keyframe: the cfg
+    that loads the path lines its start up with the demo (mirv_campath offset current). HLAE needs at
+    least 4 keyframes and interpolates between them itself. rx / ry / rz are roll / pitch / yaw."""
+    points = "\n".join(
+        f'\t\t<p t="{(k.tick - keys[0].tick) / TICKRATE:.6f}" x="{k.x}" y="{k.y}" z="{k.z}" fov="{CAMERA_FOV}" '
+        f'rx="0" ry="{k.pitch}" rz="{k.yaw}"/>' for k in keys)
+    return f'<?xml version="1.0" encoding="utf-8"?>\n<campath>\n\t<points>\n{points}\n\t</points>\n</campath>\n'
+
+
+def camera_cfg(keys: list[CamKey], xml_path: str, late_s: float = 0.0) -> list[str]:
+    """Commands that hand the view to the camera path, run on the tick of its first keyframe (or
+    late_s seconds after it)."""
+    k = keys[0]
+    return [
+        # Leave the player's view for the game's free camera, so the player model shows and no gun
+        # floats in front of the lens. Since the 2026-10-14 CS2 update spec_goto only works with the demo
+        # UI's own free camera off (as CS Demo Manager does).
+        "cl_demo_freecam 0",
+        f"spec_goto {k.x} {k.y} {k.z} {k.pitch} {k.yaw}",
+        "mirv_campath clear",
+        f'mirv_campath load "{xml_path}"',
+        # the path's first keyframe is now (or was late_s ago)
+        "mirv_campath offset current" + (f"-{late_s:.4f}" if late_s > 0 else ""),
+        "mirv_campath enabled 1",
+    ]
+
+
 def plan_passes(segs: list[tuple]) -> list[list[tuple]]:
     """Splits segments (tuples starting with start_tick, end_tick) into passes that each play the demo
     forward only. Seeking back is very slow, so a segment that replays a moment already recorded (e.g.
     a death seen again from the killer's view) goes into another pass, i.e. another CS2 run. A small
     overlap (MAX_OVERLAP) stays in the pass; build_cfgs starts that segment a little late instead. That
     is only allowed between segments from the same point of view (the third tuple item, if any): the
-    start of a victim's view, say, isn't shown anywhere else."""
+    start of a victim's view, say, isn't shown anywhere else. It's never allowed for a segment with a
+    camera (the last tuple item, a list of CamKey): started late, it could miss its own throw."""
     pov = lambda s: s[2] if len(s) > 2 else ""  # noqa: E731
+    has_camera = lambda s: isinstance(s[-1], list)  # noqa: E731
     passes: list[list[tuple]] = []
-    for seg in sorted(segs):
+    for seg in sorted(segs, key=lambda s: s[:2]):
         start = seg[0]
         fit = next((p for p in passes if start > p[-1][0] and start >= p[-1][1] - (
-            MAX_OVERLAP if pov(p[-1]) == pov(seg) else 0)), None)
+            MAX_OVERLAP if pov(p[-1]) == pov(seg) and not has_camera(seg) else 0)), None)
         if fit is None:
             passes.append([seg])
         else:
@@ -97,8 +134,10 @@ def plan_passes(segs: list[tuple]) -> list[list[tuple]]:
 
 def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
                out_dir: Path, settings: RenderSettings) -> dict[str, str]:
-    """cfg file name -> contents. Segments are (start_tick, end_tick) or (start_tick, end_tick, pov_name),
-    sorted and not overlapping (see plan_passes). pov_name is whose view to record; "" = player_name."""
+    """File name -> contents: the cfgs, plus a cam<n>.xml camera path for each segment with a camera
+    (the caller writes those into out_dir). Segments are (start_tick, end_tick[, pov_name[, camera]]),
+    sorted and not overlapping (see plan_passes). pov_name is whose view to record; "" = player_name.
+    camera is a list of CamKey that takes over the view from its first keyframe on, or None."""
     name = player_name.replace('"', "")
     setup = [
         "sv_cheats 1",
@@ -125,8 +164,10 @@ def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
     files = {"setup.cfg": setup}
     schedule = [(RESUME_TICK, "demo_resume"), (MIN_TICK, f"exec {CFG_DIR}/setup")]
     pos = MIN_TICK
+    cameras = any(len(s) > 3 and s[3] for s in segments)
     for n, (start, end, *rest) in enumerate(segments, 1):
         pov = (rest[0] if rest else "").replace('"', "") or name
+        camera = rest[1] if len(rest) > 1 else None
         target = start - SEEK_LEAD
         if target > pos + TICKRATE:  # only jump forward, and only when it saves time
             schedule.append((pos + 1, f"demo_gototick {target}"))
@@ -137,6 +178,7 @@ def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
         seg_dir = _slash(out_dir / str(n))
         files[f"prep{n}.cfg"] = [
             "demo_ui_mode 0",  # keep the playback bar out of the recording
+            *(["mirv_campath enabled 0"] if cameras else []),  # the camera of the segment before
             "spec_mode 1",  # first person; must come before spec_player
             f'spec_player "{pov}"',
             "mirv_deathmsg clear",
@@ -146,8 +188,15 @@ def build_cfgs(demo_path, steamid: str, player_name: str, segments: list[tuple],
             f"mirv_streams record screen settings cs2hl{n}",
         ]
         schedule += [(prep, f"exec {CFG_DIR}/prep{n}"),
-                     (start, "mirv_streams record start"),
-                     (end, "mirv_streams record end")]
+                     (start, "mirv_streams record start")]
+        if camera and len(camera) >= MIN_KEYS and camera[0].tick < end:
+            at = max(camera[0].tick, start + 1)
+            files[f"cam{n}.xml"] = [campath_xml(camera).rstrip("\n")]
+            files[f"cam{n}.cfg"] = camera_cfg(camera, _slash(out_dir / f"cam{n}.xml"),
+                                              (at - camera[0].tick) / TICKRATE)
+            schedule.append((at, f"exec {CFG_DIR}/cam{n}"))
+            end = max(end, at + 1)
+        schedule.append((end, "mirv_streams record end"))
         pos = end
     schedule.append((pos + TICKRATE // 2, "quit"))
 
@@ -248,8 +297,8 @@ def render_hlae(demo_path, steamid, player_name, highlights, out_dir: Path,
     hlae, cs2 = Path(hlae), Path(cs2)
     _ensure_ffmpeg_ini(hlae)
 
-    segs = [(s.start_tick, s.end_tick, s.pov_name, h.id, i) for h in highlights for i, s in enumerate(h.segments)
-            if (h.id, i) not in done]
+    segs = [(s.start_tick, s.end_tick, s.pov_name, h.id, i, s.camera)
+            for h in highlights for i, s in enumerate(h.segments) if (h.id, i) not in done]
     passes = plan_passes(segs)
     cfg_dir = cs2.parents[2] / "csgo" / "cfg" / CFG_DIR
     out = []
@@ -258,7 +307,8 @@ def render_hlae(demo_path, steamid, player_name, highlights, out_dir: Path,
             if n > 1:
                 time.sleep(PASS_PAUSE)  # let the previous CS2 finish shutting down
             log(f"Pass {n}/{len(passes)}: " + ("each moment once." if n == 1 else
-                                              "replaying moments from another player's view."))
+                                              "moments that overlap ones already recorded (another "
+                                              "player's view, or a grenade thrown while one was in the air)."))
         out += _record_pass(hlae, cs2, cfg_dir, demo_path, steamid, player_name, pass_segs,
                             fresh_dir(out_dir, "pass"), settings, log, done)
     for f in cfg_dir.glob("*.cfg"):
@@ -279,16 +329,17 @@ def complete_segments(out_dir: Path, count: int, crashed: bool) -> list[int]:
 
 def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, player_name, segs: list[tuple],
                  out_dir: Path, settings: RenderSettings, log: Log, done: Done) -> list[RenderedSegment]:
-    """One CS2 run that records segs (start, end, pov_name, highlight id, segment index) in order."""
+    """One CS2 run that records segs (start, end, pov_name, highlight id, segment index, camera) in order."""
     if not _wait_closed("cs2.exe", LINGER_WAIT):  # still shutting down after the previous pass
         _kill("cs2.exe")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     for old in cfg_dir.glob("*.cfg"):
         old.unlink()
-    for fname, text in build_cfgs(demo_path, steamid, player_name, [(s, e, pov) for s, e, pov, _, _ in segs],
+    for fname, text in build_cfgs(demo_path, steamid, player_name, [(s, e, pov, cam) for s, e, pov, _, _, cam in segs],
                                   out_dir, settings).items():
-        (cfg_dir / fname).write_text(text, encoding="utf-8")
+        # camera paths go next to the recordings: their cfg loads them by full path
+        ((out_dir if fname.endswith(".xml") else cfg_dir) / fname).write_text(text, encoding="utf-8")
 
     dumps_before = set(cs2.parent.glob("*.mdmp"))
     cmdline = f"-insecure -novid -width {settings.width} -height {settings.height} -sw +exec {CFG_DIR}/init"
@@ -342,7 +393,7 @@ def _record_pass(hlae: Path, cs2: Path, cfg_dir: Path, demo_path, steamid, playe
     complete = complete_segments(out_dir, len(segs), bool(crashed))
     out = []
     for n in complete:  # kept even if this pass failed, so a retry only records the rest
-        _, _, _, hid, i = segs[n - 1]
+        hid, i = segs[n - 1][3:5]
         done[(hid, i)] = _mux(out_dir / str(n) / "video.mp4", _best_take(out_dir / str(n)), out_dir / f"{n}.mp4", log)
         out.append(RenderedSegment(hid, i, done[(hid, i)]))
     if len(complete) < len(segs):

@@ -5,8 +5,9 @@ Run as a script to print the highlights of a demo:
 """
 from dataclasses import dataclass, field
 
+from .camera import CamKey, follow_camera
 from .config import TICKRATE
-from .parser import CT, KNIFE_ROUND, T, Death, MatchData, Round, Shot, is_knife
+from .parser import CT, KNIFE_ROUND, T, Death, MatchData, Round, Shot, Throw, is_knife
 
 POINTS_KILL = 1.0
 POINTS_SPECIAL = {"headshot": 0.3, "wallbang": 0.8, "smoke": 0.6, "blind": 0.8, "airborne": 0.8, "noscope": 1.0}
@@ -36,9 +37,18 @@ VICTIM_CUT_S = 0.6  # the player's view cuts away this long after the kill
 VICTIM_GROUP_S = 2.0  # kills this close together are shown first, then all their victims' views
 VICTIM_MODES = ("best", "knife")  # modes whose clips are built around the player's kills
 
+# Utility mode (detect_utility): one clip per grenade the player threw
+UTILITY = {  # kind (parser.THROW_KINDS) -> (name in a clip's label, title when only this kind is picked)
+    "smoke": ("SMOKE", "SMOKES"), "flash": ("FLASH", "FLASHES"), "he": ("HE GRENADE", "HE GRENADES"),
+    "molotov": ("MOLOTOV", "MOLOTOVS"), "decoy": ("DECOY", "DECOYS"),
+}
+BLIND_MIN_S = 1.0  # a flash blinded someone only if it took their sight for at least this long
+BURN_FULL = 300  # ticks; a fire that lasted less was put out (an incendiary burns 352, a molotov 449)
+UTILITY_LEAD_S = 1.0  # a clip may start this close to its throw to keep clear of the clip before it
+
 # Recording modes: "best" scores every round with a kill; the others collect one kind of moment.
 MODES = {"best": "HIGHLIGHTS", "knife": "KNIFE KILLS", "misses": "MISSED SHOTS",  # mode -> title card text
-         "deaths": "DEATHS"}
+         "deaths": "DEATHS", "utility": "UTILITY"}
 
 WEAPON_NAMES = {  # weapon_fire name without "weapon_" -> display name; others are upper-cased
     "ak47": "AK-47", "m4a1": "M4A4", "m4a1_silencer": "M4A1-S", "awp": "AWP", "ssg08": "SSG 08",
@@ -57,9 +67,12 @@ def weapon_name(weapon: str) -> str:
 
 
 def title_for(mode: str, weapons=()) -> str:
-    """Title card text: the mode's, or e.g. "AWP MISSES" when missed shots of one gun are recorded."""
+    """Title card text: the mode's, or e.g. "AWP MISSES" / "SMOKES" when missed shots of one gun or
+    one kind of grenade are recorded."""
     if mode == "misses" and len(weapons) == 1:
         return f"{weapon_name(next(iter(weapons)))} MISSES"
+    if mode == "utility" and len(weapons) == 1 and next(iter(weapons)) in UTILITY:
+        return UTILITY[next(iter(weapons))][1]
     return MODES[mode]
 
 SPECIAL_TAGS = [  # (flag, label) in display order
@@ -76,6 +89,8 @@ class Segment:
     pov: str = ""  # steamid of the player the camera follows; "" = the selected player
     pov_name: str = ""
     view: str = ""  # "" = the player's own view, "killer" (deaths mode) or "victim" (add_victim_views)
+    # Utility mode: from camera[0].tick on, the view leaves the player and flies along these keyframes
+    camera: list[CamKey] | None = None
 
 
 @dataclass
@@ -459,15 +474,88 @@ def detect_deaths(match: MatchData, steamid: str, opts: Options) -> list[Highlig
     return out
 
 
+def utility_kinds(match: MatchData, steamid: str) -> list[dict]:
+    """The kinds of grenade the player threw: {kind, name, count} for the picker, in UTILITY's order."""
+    counts: dict[str, int] = {}
+    for t in match.throws or []:
+        if t.thrower == steamid and _throw_round(match, t):
+            counts[t.kind] = counts.get(t.kind, 0) + 1
+    return [{"kind": k, "name": UTILITY[k][1], "count": counts[k]} for k in UTILITY if k in counts]
+
+
+def _throw_round(match: MatchData, t: Throw) -> Round | None:
+    """The round a throw is recorded in, or None for one that can't be shown: the round is missing, the
+    flight runs past it, or the grenade never went off (a molotov may: it burst in the air or
+    landed in a smoke, and that is worth seeing)."""
+    rnd = next((r for r in match.rounds if r.number == t.round), None)
+    if rnd is None or not t.path or t.end_tick >= rnd.limit_tick - 1:
+        return None
+    return rnd if t.pop_tick is not None or t.kind == "molotov" else None
+
+
+def throw_result(t: Throw, roster: dict[str, int]) -> tuple[str, bool, float]:
+    """(what the grenade did, for the label; whether it was wasted; a score for the list's bar).
+    Smokes and decoys have no result to measure."""
+    team = roster.get(t.thrower)
+    foe = lambda sid: team is not None and roster.get(sid) not in (None, team)  # noqa: E731
+    if t.kind == "flash":
+        blind = [(sid, s) for sid, s in t.blinded if s >= BLIND_MIN_S]
+        foes = [s for sid, s in blind if foe(sid)]
+        mates = sum(1 for sid, _ in blind if not foe(sid) and sid != t.thrower)
+        own = any(sid == t.thrower for sid, _ in blind)
+        side = [_count(mates, "1 TEAMMATE", "TEAMMATES")] * bool(mates) + ["SELF"] * own
+        if foes:
+            text = f"{_count(len(foes), '1 ENEMY', 'ENEMIES')} BLINDED ({max(foes):.1f} S)"
+            return " + ".join([text, *side]), False, 1.0 + sum(foes)
+        return ("BLINDED " + " + ".join(side) if side else "NOBODY BLINDED"), True, 0.5
+    if t.kind in ("he", "molotov"):
+        if t.pop_tick is None:
+            return "DIDN'T BURN", True, 0.5
+        dealt = sum(d for sid, d in t.damage if foe(sid))
+        own = sum(d for sid, d in t.damage if not foe(sid))
+        parts = [f"{dealt} DAMAGE" if dealt else "NO DAMAGE"] + [f"{own} TO TEAM"] * bool(own)
+        if t.kind == "molotov" and t.burn_ticks is not None and t.burn_ticks < BURN_FULL:
+            parts.append(f"PUT OUT AFTER {t.burn_ticks / TICKRATE:.1f} S")
+        return " · ".join(parts), not dealt, 1.0 + dealt / 20
+    return "", False, 1.0
+
+
+def detect_utility(match: MatchData, steamid: str, opts: Options, kinds=frozenset()) -> list[Highlight]:
+    """One clip per grenade the player threw (of the given kinds, or all): their own view until it
+    leaves the hand, then a camera that follows it until it pops (camera.follow_camera) and watches
+    what it did. Needs match.throws (parser.parse_throws). A clip starts later rather than overlap
+    the one before it; when two grenades are in the air at once the clips do overlap, and hlae.plan_passes
+    records them in separate passes."""
+    out: list[Highlight] = []
+    for t in match.throws or []:
+        rnd = _throw_round(match, t)
+        if t.thrower != steamid or rnd is None or (kinds and t.kind not in kinds):
+            continue
+        end = min(t.end_tick + int(opts.post_s * TICKRATE), rnd.limit_tick - 1)
+        start = max(t.tick - int(opts.pre_s * TICKRATE), rnd.start_tick)
+        prev = out[-1].segments[0] if out else None
+        if prev and start < prev.end_tick <= t.tick - int(UTILITY_LEAD_S * TICKRATE):
+            start = prev.end_tick
+        result, wasted, score = throw_result(t, rnd.roster)
+        name = UTILITY[t.kind][0]
+        out.append(Highlight(
+            id=f"u{t.tick}", round=rnd.number, kills=[], score=round(score, 1),
+            label=" · ".join([f"ROUND {rnd.number}", name, *([result] if result else [])]),
+            tags=[name] + ["WASTED"] * wasted, clutch=None,
+            segments=[Segment(start, end, camera=follow_camera(t.path, end))], selected=True,
+        ))
+    return out
+
+
 def detect_highlights(match: MatchData, steamid: str, opts: Options | None = None,
                       until_death: set[str] | frozenset = frozenset(),
                       until_round_end: set[str] | frozenset = frozenset(), mode: str = "best",
                       weapons: set[str] | frozenset = frozenset()) -> list[Highlight]:
     """Clips for the given mode, in match order. mode "best": every round where the player got a kill;
-    the best ones have selected=True. "knife" / "misses" / "deaths": every knife-kill round / missed
-    shot (with the given guns, or all) / death, all selected. "best" and "knife" include the knife round
-    before the match ("r0"). until_death / until_round_end are highlight ids ("r3") whose clips should
-    run on longer."""
+    the best ones have selected=True. "knife" / "misses" / "deaths" / "utility": every knife-kill round /
+    missed shot (with the given guns, or all) / death / grenade thrown (of the given kinds, or all;
+    weapons holds the kinds), all selected. "best" and "knife" include the knife round before the match
+    ("r0"). until_death / until_round_end are highlight ids ("r3") whose clips should run on longer."""
     opts = opts or Options()
     if mode not in MODES:
         raise ValueError(f"Unknown mode {mode!r}")
@@ -477,6 +565,8 @@ def detect_highlights(match: MatchData, steamid: str, opts: Options | None = Non
         return detect_misses(match, steamid, opts, until_death, until_round_end, weapons)
     if mode == "deaths":
         return detect_deaths(match, steamid, opts)
+    if mode == "utility":
+        return detect_utility(match, steamid, opts, weapons)
     candidates = [h for r, deaths in _rounds(match)
                   if (h := score_round(deaths, r, steamid, opts,
                                        f"r{r.number}" in until_death, f"r{r.number}" in until_round_end))]
@@ -489,7 +579,7 @@ def detect_highlights(match: MatchData, steamid: str, opts: Options | None = Non
 def _main():
     import argparse
     import sys
-    from .parser import parse_demo
+    from .parser import parse_demo, parse_throws
 
     ap = argparse.ArgumentParser(description="Print a player's highlights from a CS2 demo.")
     ap.add_argument("demo")
@@ -511,10 +601,12 @@ def _main():
         raise SystemExit(f"No player matching {args.player!r}. Run without --player to list them.")
     won, lost = match.score_for(player.steamid)
     print(f"Player: {player.name}  Score from their side: {won}-{lost}\n")
+    if args.mode == "utility":
+        match.throws = parse_throws(args.demo, match.rounds)
     for h in detect_highlights(match, player.steamid, Options(max_clips=args.max_clips), mode=args.mode):
         mark = "*" if h.selected else " "
         segs = ", ".join(f"{s.start_tick}-{s.end_tick}" + (f" ({s.pov_name}'s view)" if s.pov else "")
-                         for s in h.segments)
+                         + (f" (camera from {s.camera[0].tick})" if s.camera else "") for s in h.segments)
         print(f" {mark} {h.score:5.1f}  {h.duration_s:5.1f}s  {h.label:<45} ticks {segs}")
     print("\n* = picked for the video")
 
