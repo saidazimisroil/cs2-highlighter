@@ -93,7 +93,13 @@ live only in memory, so restart the server to pick up code changes. A restart dr
   `data/demos/index.json` and keyed by a random id.
   - A background thread caches each demo's `parser.demo_summary` there (map, final score, source;
     about 1 s per demo, versus several seconds for `parse_demo`).
-  - `DELETE /api/demos/{id}` deletes the file only for uploaded copies, which live in `DEMOS_DIR`.
+  - Archives (`archive.py`): a demo can be given as FACEIT's `.dem.zst`, or `.dem.gz` / `.dem.bz2`, by
+    upload or by path. Either way it's unpacked into `DEMOS_DIR` and the archive isn't touched. An
+    archive added by path is remembered in the index (`archive`), so adding it again gives the same
+    demo. zstd needs the `zstandard` package; its stream reader doesn't report a cut-off file, so
+    `_zst_chunks` checks that the last frame ended.
+  - `DELETE /api/demos/{id}` deletes the file only for the app's own copies (uploaded or unpacked),
+    which live in `DEMOS_DIR`.
   - `/api/videos` lists `data/output/*.mp4` from disk, so finished videos outlive the in-memory
     job list. Jobs write a `.json` sidecar with player/map/mode, and older files are described
     from their names. `DELETE /api/videos/{name}` removes a video and its sidecar.

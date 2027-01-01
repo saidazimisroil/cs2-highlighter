@@ -1,4 +1,6 @@
+import gzip
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -27,6 +29,30 @@ def test_delete_removes_uploaded_copies_but_never_the_users_own_file(dirs):
     assert main.delete_demo(a) == {"deleted_file": True} and not upload.exists()
     assert main.delete_demo(b) == {"deleted_file": False} and own.exists()
     assert json.loads((demos / "index.json").read_text()) == {}
+
+
+def test_an_archive_added_by_path_is_unpacked_into_the_apps_folder_once(dirs):
+    tmp, demos, _ = dirs
+    archive = tmp / "1-3fe4f39f-1-1.dem.gz"
+    archive.write_bytes(gzip.compress(b"demo bytes"))
+    a = main._add_archive(archive, "1-3fe4f39f-1-1.dem")
+    entry = json.loads((demos / "index.json").read_text())[a]
+    copy = Path(entry["path"])
+    assert copy.parent == demos and copy.read_bytes() == b"demo bytes" and entry["name"] == "1-3fe4f39f-1-1.dem"
+    assert main._add_archive(archive, "1-3fe4f39f-1-1.dem") == a  # the same archive again: no second copy
+    assert len(list(demos.glob("*.dem"))) == 1
+    assert main.delete_demo(a) == {"deleted_file": True} and archive.exists()  # the archive is the user's
+    assert main._add_archive(archive, "1-3fe4f39f-1-1.dem") != a and len(list(demos.glob("*.dem"))) == 1
+
+
+def test_a_broken_archive_is_a_400_and_isnt_registered(dirs):
+    tmp, demos, _ = dirs
+    archive = tmp / "match.dem.zst"
+    archive.write_bytes(b"cut off")
+    with pytest.raises(HTTPException) as e:
+        main._add_archive(archive, "match.dem")
+    assert e.value.status_code == 400 and "match.dem.zst" in e.value.detail
+    assert list(demos.iterdir()) == []
 
 
 def test_saved_videos_cant_escape_the_output_folder(dirs):

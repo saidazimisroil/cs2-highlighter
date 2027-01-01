@@ -31,9 +31,11 @@ Double-click **`run.bat`**. The first run creates `.venv` and installs the Pytho
 opens http://127.0.0.1:8765.
 
 1. **Demos** (sidebar): paste the path of a `.dem`, or drop one on the page to upload a copy. CS2
-   match demos are usually in `...\Counter-Strike Global Offensive\game\csgo\`. Each demo shows
-   its map, final score, source (FACEIT / xPlay / Valve MM), date and size; the bin icon removes it
-   from the list (an uploaded copy is deleted, a demo added by path keeps its file).
+   match demos are usually in `...\Counter-Strike Global Offensive\game\csgo\`. A downloaded archive
+   works the same way, with no need to extract it first: FACEIT's `.dem.zst`, and `.dem.gz` /
+   `.dem.bz2` from other sites. The app unpacks its own copy and leaves the archive alone. Each demo
+   shows its map, final score, source (FACEIT / xPlay / Valve MM), date and size; the bin icon removes
+   it from the list (the app's own copy is deleted, a demo added by path keeps its file).
 2. Open a demo and pick the player (rows show their kills–deaths).
 3. Pick a tab: *Best rounds* (best are pre-picked), *Knife kills*, *Missed shots*, *Deaths* (each
    death from the player's view, then replayed from the killer's; CS2 starts twice for this one,

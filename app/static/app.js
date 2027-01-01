@@ -163,11 +163,11 @@ function showDemos() {
     <div class="page-head"><h1>Demos</h1></div>
     <div class="panel">
       <div class="add-bar">
-        <input id="demo-path" type="text" placeholder="Paste a .dem path, e.g. C:\\...\\csgo\\match.dem" spellcheck="false">
+        <input id="demo-path" type="text" placeholder="Paste a .dem or .dem.zst path, e.g. C:\\...\\csgo\\match.dem" spellcheck="false">
         <button id="use-path" class="primary">Add demo</button>
       </div>
-      <label id="drop" class="drop">${ICON.upload}<input id="demo-file" type="file" accept=".dem" hidden>
-        <span>Drop a <b>.dem</b> here, or click to upload a copy</span></label>
+      <label id="drop" class="drop">${ICON.upload}<input id="demo-file" type="file" accept=".dem,.zst,.gz,.bz2" hidden>
+        <span>Drop a <b>.dem</b> or a FACEIT <b>.dem.zst</b> here, or click to upload a copy</span></label>
       <div id="add-msg" class="add-msg muted" hidden></div>
     </div>
     <div class="demo-tools">
@@ -217,8 +217,12 @@ function addMsg(text, err = false) {
   el.classList.toggle("err", err);
 }
 
-async function addDemo(promise) {
-  addMsg("Reading demo… (a few seconds)");
+// FACEIT downloads are .dem.zst, Valve's .dem.bz2, others .dem.gz: the server unpacks them
+const DEMO_FILE = /\.dem(\.(zst|gz|bz2))?$/i;
+const isArchive = (name) => DEMO_FILE.test(name) && !/\.dem$/i.test(name);
+
+async function addDemo(promise, name = "") {
+  addMsg(isArchive(name) ? "Unpacking and reading demo… (several seconds)" : "Reading demo… (a few seconds)");
   try {
     const demo = await promise;
     state.demo = demo; // already parsed: the demo page opens without a second wait
@@ -230,18 +234,19 @@ async function addDemo(promise) {
 
 function upload(file) {
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".dem")) return addMsg("⚠ Please choose a .dem file", true);
+  if (!DEMO_FILE.test(file.name)) {
+    return addMsg("⚠ Please choose a .dem file, or a .dem.zst / .dem.gz / .dem.bz2 archive", true);
+  }
   const fd = new FormData();
   fd.append("file", file);
-  addMsg(`Uploading ${file.name}…`);
-  addDemo(api("/api/demos/upload", { method: "POST", body: fd }));
+  addDemo(api("/api/demos/upload", { method: "POST", body: fd }), file.name);
 }
 
 async function removeDemo(id) {
   const d = state.demos.find((x) => x.id === id);
   if (!d) return;
   const what = d.upload
-    ? `Remove ${d.name}?\n\nThis deletes the uploaded copy in the app's data folder.`
+    ? `Remove ${d.name}?\n\nThis deletes the app's copy of it in its data folder.`
     : `Remove ${d.name} from the list?\n\nThe file itself stays where it is:\n${d.path}`;
   if (!confirm(what)) return;
   await api(`/api/demos/${id}`, { method: "DELETE" });
@@ -760,7 +765,7 @@ function renderStorage() {
       "Your video library. Delete the ones you no longer want on the Videos page.",
       `<a class="btn" href="#/videos">Open Videos</a>`) +
     section("Uploaded demos", `${size(s.demos.size)} · ${plural(s.demos.count, "demo")}`,
-      "Copies made when you upload a demo. Remove them on the Demos page. Demos added by path stay where they are and aren't counted.",
+      "Copies made when you upload a demo or add an archive (.dem.zst). Remove them on the Demos page. Demos added by path stay where they are and aren't counted.",
       `<a class="btn" href="#/demos">Open Demos</a>`);
 }
 
@@ -833,8 +838,8 @@ async function loadJobs() {
 view.addEventListener("click", (e) => {
   const t = e.target;
   if (t.closest("#use-path")) {
-    const path = $("#demo-path").value.trim();
-    if (path) addDemo(postJSON("/api/demos/path", { path }));
+    const path = $("#demo-path").value.trim().replace(/^"|"$/g, "");
+    if (path) addDemo(postJSON("/api/demos/path", { path }), path);
   } else if (t.closest("[data-remove]")) {
     removeDemo(t.closest("[data-remove]").dataset.remove).catch((err) => toast(`⚠ ${esc(err.message)}`));
   } else if (t.closest("[data-weapon]")) {

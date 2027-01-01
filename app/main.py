@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .archive import KINDS, ArchiveError, demo_name, is_archive, save_demo
 from .config import (DATA_DIR, DEMOS_DIR, OUTPUT_DIR, RENDERS_DIR, find_cs2, find_cs2_patch, find_cs2_version,
                      find_csdm, find_ffmpeg, find_ffprobe, find_font, find_hlae)
 from .hlae_update import UpdateError, installed_info, support_warning, update_hlae
@@ -49,7 +50,8 @@ def _save_index(idx: dict) -> None:
     INDEX.write_text(json.dumps(idx, indent=2), encoding="utf-8")
 
 
-def _register(path: Path, name: str) -> str:
+def _register(path: Path, name: str, archive: Path | None = None) -> str:
+    """archive: the archive this demo was unpacked from, when it was added by that archive's path."""
     with _lock:
         idx = _load_index()
         for demo_id, d in idx.items():
@@ -57,12 +59,37 @@ def _register(path: Path, name: str) -> str:
                 return demo_id
         demo_id = uuid.uuid4().hex[:10]
         idx[demo_id] = {"path": str(path), "name": name, "added": time.time()}
+        if archive:
+            idx[demo_id]["archive"] = str(archive)
         _save_index(idx)
         return demo_id
 
 
+def _new_copy(name: str) -> Path:
+    return DEMOS_DIR / f"{uuid.uuid4().hex[:10]}_{name}"
+
+
+def _store(src, filename: str, dest: Path) -> None:
+    try:
+        save_demo(src, filename, dest)
+    except ArchiveError as e:
+        raise HTTPException(400, str(e))
+
+
+def _add_archive(archive: Path, name: str) -> str:
+    """Registers the demo in an archive the user gave the path of. It's unpacked into DEMOS_DIR like
+    an upload, and the archive is left as it is. The same archive again gives the same demo."""
+    for demo_id, d in _load_index().items():
+        if d.get("archive") == str(archive) and Path(d["path"]).is_file():
+            return demo_id
+    dest = _new_copy(name)
+    with archive.open("rb") as f:
+        _store(f, archive.name, dest)
+    return _register(dest, name, archive)
+
+
 def _is_upload(path: Path) -> bool:
-    """Copies made by the upload button live in DEMOS_DIR; demos added by path are the user's own files."""
+    """Uploaded and unpacked copies live in DEMOS_DIR; demos added by path are the user's own files."""
     return path.resolve().parent == DEMOS_DIR.resolve()
 
 
@@ -209,12 +236,13 @@ def delete_demo(demo_id: str):
 
 @app.post("/api/demos/upload")
 async def upload_demo(file: UploadFile):
-    if not file.filename.lower().endswith(".dem"):
-        raise HTTPException(400, "Please choose a .dem file")
-    dest = DEMOS_DIR / f"{uuid.uuid4().hex[:10]}_{Path(file.filename).name}"
-    with dest.open("wb") as f:
-        await run_in_threadpool(shutil.copyfileobj, file.file, f, 4 * 1024 * 1024)
-    demo_id = _register(dest, file.filename)
+    """Keeps a copy of the uploaded demo. An archive (FACEIT's .dem.zst) is unpacked on the way."""
+    name = demo_name(file.filename)
+    if not name:
+        raise HTTPException(400, f"Please choose {KINDS}")
+    dest = _new_copy(name)
+    await run_in_threadpool(_store, file.file, file.filename, dest)
+    demo_id = _register(dest, name)
     return await get_demo(demo_id)
 
 
@@ -225,9 +253,16 @@ class PathIn(BaseModel):
 @app.post("/api/demos/path")
 async def add_demo_path(body: PathIn):
     p = Path(body.path.strip().strip('"'))
-    if p.suffix.lower() != ".dem" or not p.is_file():
-        raise HTTPException(400, "That isn't an existing .dem file")
-    demo_id = _register(p.resolve(), p.name)
+    name = demo_name(p.name)
+    if not name:
+        raise HTTPException(400, f"That isn't {KINDS}")
+    if not p.is_file():
+        raise HTTPException(400, f"That's a folder. Give the path of the file itself: {p}" if p.is_dir()
+                            else f"No such file: {p}")
+    if is_archive(p.name):
+        demo_id = await run_in_threadpool(_add_archive, p.resolve(), name)
+    else:
+        demo_id = _register(p.resolve(), name)
     return await get_demo(demo_id)
 
 
